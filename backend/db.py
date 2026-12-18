@@ -29,7 +29,48 @@ CREATE TABLE IF NOT EXISTS stations (
   unit TEXT NOT NULL DEFAULT 'm',
   cadence_s INTEGER,
   meta TEXT,
-  created_at {TS} NOT NULL
+  created_at {TS} NOT NULL,
+  resolution TEXT NOT NULL DEFAULT 'timestamp'
+);
+CREATE TABLE IF NOT EXISTS readings_seasonal_raw (
+  id {ID},
+  batch_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  station_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  season TEXT NOT NULL,
+  period_start TEXT, period_end TEXT,
+  value_original DOUBLE PRECISION,
+  value_m DOUBLE PRECISION,
+  unit_original TEXT,
+  status_original TEXT,
+  quality_flag TEXT NOT NULL,
+  key_original TEXT,
+  ingested_at {TS} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_sraw_station ON readings_seasonal_raw(station_id, year, season);
+CREATE TABLE IF NOT EXISTS readings_seasonal_clean (
+  station_id TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  season TEXT NOT NULL,
+  period_start TEXT, period_end TEXT,
+  value_raw_m DOUBLE PRECISION,
+  value_clean_m DOUBLE PRECISION,
+  quality_flag TEXT NOT NULL,
+  label TEXT NOT NULL,
+  usable BOOLEAN NOT NULL,
+  reason TEXT,
+  method TEXT NOT NULL,
+  raw_id INTEGER,
+  updated_at {TS} NOT NULL,
+  PRIMARY KEY (station_id, year, season)
+);
+CREATE TABLE IF NOT EXISTS station_analytics (
+  station_id TEXT PRIMARY KEY,
+  resolution TEXT NOT NULL,
+  risk TEXT, risk_score DOUBLE PRECISION,
+  payload TEXT NOT NULL,
+  computed_at {TS} NOT NULL
 );
 CREATE TABLE IF NOT EXISTS readings_raw (
   id {ID},
@@ -91,6 +132,8 @@ CREATE TABLE IF NOT EXISTS alerts (
   qc_event_id INTEGER REFERENCES qc_events(id),
   created_at {TS} NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_alerts_qc ON alerts(qc_event_id);
+CREATE INDEX IF NOT EXISTS ix_alerts_station ON alerts(station_id, status);
 CREATE TABLE IF NOT EXISTS users (
   id {ID},
   username TEXT NOT NULL UNIQUE,
@@ -132,11 +175,17 @@ CREATE TRIGGER IF NOT EXISTS readings_raw_no_update BEFORE UPDATE ON readings_ra
 BEGIN SELECT RAISE(ABORT, 'readings_raw is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS readings_raw_no_delete BEFORE DELETE ON readings_raw
 BEGIN SELECT RAISE(ABORT, 'readings_raw is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS readings_seasonal_raw_no_update BEFORE UPDATE ON readings_seasonal_raw
+BEGIN SELECT RAISE(ABORT, 'readings_seasonal_raw is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS readings_seasonal_raw_no_delete BEFORE DELETE ON readings_seasonal_raw
+BEGIN SELECT RAISE(ABORT, 'readings_seasonal_raw is immutable'); END;
 """
 
 POSTGRES_IMMUTABLE = """
 CREATE OR REPLACE RULE readings_raw_no_update AS ON UPDATE TO readings_raw DO INSTEAD NOTHING;
 CREATE OR REPLACE RULE readings_raw_no_delete AS ON DELETE TO readings_raw DO INSTEAD NOTHING;
+CREATE OR REPLACE RULE readings_seasonal_raw_no_update AS ON UPDATE TO readings_seasonal_raw DO INSTEAD NOTHING;
+CREATE OR REPLACE RULE readings_seasonal_raw_no_delete AS ON DELETE TO readings_seasonal_raw DO INSTEAD NOTHING;
 """
 
 
@@ -161,6 +210,9 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(stations)")}
+    if cols and "resolution" not in cols:                    # migrate DBs created before seasonal support
+        conn.execute("ALTER TABLE stations ADD COLUMN resolution TEXT NOT NULL DEFAULT 'timestamp'")
     conn.executescript(ddl("sqlite"))
     conn.commit()
 
@@ -183,7 +235,7 @@ def _j(v: Any) -> str | None:
 
 
 def upsert_station(conn, station_id: str, **kw) -> None:
-    cols = ["name", "lat", "lon", "district", "state", "level_kind", "unit", "cadence_s", "meta"]
+    cols = ["name", "lat", "lon", "district", "state", "level_kind", "unit", "cadence_s", "meta", "resolution"]
     vals = {c: kw.get(c) for c in cols}
     vals["meta"] = _j(vals["meta"])
     existing = conn.execute("SELECT 1 FROM stations WHERE station_id=?", (station_id,)).fetchone()
@@ -197,10 +249,36 @@ def upsert_station(conn, station_id: str, **kw) -> None:
     else:
         vals["level_kind"] = vals["level_kind"] or "depth"
         vals["unit"] = vals["unit"] or "m"
+        vals["resolution"] = vals["resolution"] or "timestamp"
         conn.execute(
             f"INSERT INTO stations(station_id, {', '.join(cols)}, created_at) VALUES (?{', ?' * len(cols)}, ?)",
             (station_id, *vals.values(), now_iso()),
         )
+
+
+def existing_station(conn, station_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM stations WHERE station_id=?", (station_id,)).fetchone() is not None
+
+
+def upsert_stations_bulk(conn, rows: list[dict]) -> None:
+    """Batch insert/update of station metadata (seasonal path: thousands of wells per file)."""
+    t = now_iso()
+    conn.executemany(
+        "INSERT INTO stations(station_id, name, lat, lon, level_kind, unit, meta, resolution, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET name=excluded.name,"
+        " lat=COALESCE(excluded.lat, stations.lat), lon=COALESCE(excluded.lon, stations.lon),"
+        " level_kind=excluded.level_kind, unit=excluded.unit, meta=excluded.meta, resolution=excluded.resolution",
+        [(r["station_id"], r.get("name"), r.get("lat"), r.get("lon"), r.get("level_kind") or "depth",
+          r.get("unit") or "m", _j(r.get("meta")), r.get("resolution") or "timestamp", t) for r in rows])
+
+
+def insert_seasonal_raw(conn, rows: list[tuple]) -> int:
+    t = now_iso()
+    conn.executemany(
+        "INSERT INTO readings_seasonal_raw(batch_id, source, station_id, year, season, period_start, period_end,"
+        " value_original, value_m, unit_original, status_original, quality_flag, key_original, ingested_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [(*r, t) for r in rows])
+    return len(rows)
 
 
 def insert_raw(conn, rows: Iterable[dict]) -> int:
@@ -262,7 +340,8 @@ def read_raw(conn, station_id: str | None = None) -> pd.DataFrame:
 
 def read_table(conn, table: str) -> pd.DataFrame:
     if table not in {"stations", "readings_raw", "readings_clean", "qc_events", "forecasts", "alerts",
-                     "tickets", "officer_reports", "audit_log", "users"}:
+                     "tickets", "officer_reports", "audit_log", "users", "readings_seasonal_raw",
+                     "readings_seasonal_clean", "station_analytics"}:
         raise ValueError(table)
     return pd.read_sql_query(f"SELECT * FROM {table}", conn)
 

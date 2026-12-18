@@ -18,3 +18,41 @@ DEFAULT_CADENCE_S = 6 * 3600
 FLATLINE_N = 4
 CONFIRM_K = 4                          # confirmation window (readings)
 NEIGHBOR_RADIUS_KM = 25.0
+
+# ---------------------------------------------------------------- seasonal (manual-survey) series
+# CGWB manual monitoring schedule: pre-monsoon (May), monsoon (August), post-monsoon kharif (November),
+# post-monsoon rabi (January of the following year). Exact survey dates are NOT known for seasonal files, so each
+# reading carries a NOMINAL period [start, end] (MM-DD, year offset) and is never interpolated to finer cadence.
+SEASONS: dict[str, dict] = {
+    "pre":       {"label": "pre-monsoon",             "start": "04-01", "end": "05-31", "year_offset": 0, "order": 0},
+    "monsoon":   {"label": "monsoon",                 "start": "08-01", "end": "08-31", "year_offset": 0, "order": 1},
+    "post":      {"label": "post-monsoon (kharif)",   "start": "10-01", "end": "11-30", "year_offset": 0, "order": 2},
+    "post_rabi": {"label": "post-monsoon (rabi)",     "start": "01-01", "end": "01-31", "year_offset": 1, "order": 3},
+}
+SEASON_ALIASES: dict[str, list[str]] = {
+    "pre": ["pre", "pre_monsoon", "premonsoon", "pre_mon", "premon", "may", "summer"],
+    "monsoon": ["monsoon", "mon", "during_monsoon", "aug", "august"],
+    "post": ["post", "post_monsoon", "postmonsoon", "post_mon", "postmon", "post_monsoon_kharif", "kharif", "nov",
+             "november"],
+    "post_rabi": ["post_rabi", "post_monsoon_rabi", "rabi", "jan", "january"],
+}
+# Survey status → reading quality flag. Anything not listed becomes UNKNOWN_STATUS (kept, flagged, never dropped).
+STATUS_FLAGS: dict[str, str] = {
+    "measured": "OK", "ok": "OK", "observed": "OK", "valid": "OK",
+    "missing": "MISSING", "na": "MISSING", "n_a": "MISSING", "nan": "MISSING", "not_measured": "MISSING",
+    "dry": "DRY",
+    "exceeds_well_depth": "CENSORED_DEEP",
+    "negative": "NEGATIVE",
+    "damage": "WELL_UNUSABLE", "damaged": "WELL_UNUSABLE", "collapsed": "WELL_UNUSABLE",
+    "abandoned": "WELL_UNUSABLE", "closed": "WELL_UNUSABLE", "buried": "WELL_UNUSABLE", "filled_up": "WELL_UNUSABLE",
+}
+SEASONAL_DEPTH_MAX_M = float(os.environ.get("NEERSETU_SEASONAL_DEPTH_MAX", 300.0))
+SEASONAL_OUTLIER_Z = 5.0             # robust z vs the station's own PRIOR same-season values
+SEASONAL_OUTLIER_MIN_M = 5.0         # ... and at least this far from their median
+SEASONAL_MAD_FLOOR_M = 1.0
+SEASONAL_JUMP_MIN_M = 10.0           # year-over-year same-season change AND change from previous reading
+SEASONAL_JUMP_FRAC = 0.5             # ... must both exceed max(MIN_M, FRAC × previous depth)
+SEASONAL_MIN_YEARS_CONFIDENT = 5     # forecasts / anomaly alerts need this many usable years
+# Long-term decline categories (m/yr deepening) ≈ CGWB decadal-fluctuation bins of 2 m and 4 m per decade.
+SEASONAL_RISK_SLOPE_M_PER_YR = {"Moderate": 0.1, "High": 0.2, "Critical": 0.4}
+SEASONAL_TREND_P = 0.1               # Mann-Kendall significance for a trend to count

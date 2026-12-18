@@ -154,18 +154,28 @@ class Orchestrator:
             norm, rep = await asyncio.to_thread(parse)
             batch = uuid.uuid4().hex
 
+            seasonal = getattr(rep, "resolution", "timestamp") == "seasonal"
+
             def store():
-                service.store_normalized(self.conn, norm, source, batch, rep)
-                db.audit(self.conn, "ingest", actor=source, entity="readings_raw", entity_id=batch,
+                if seasonal:
+                    service.store_seasonal(self.conn, norm, source, batch, rep)
+                else:
+                    service.store_normalized(self.conn, norm, source, batch, rep)
+                db.audit(self.conn, "ingest", actor=source,
+                         entity="readings_seasonal_raw" if seasonal else "readings_raw", entity_id=batch,
                          details={"rows": len(norm), "mapping": rep.to_dict() if hasattr(rep, "to_dict") else None})
             await self._db(store)
             return norm, rep
         norm, rep = await step(1, s1, lambda r: {"rows": len(r[0]), "stations": int(r[0].station_id.nunique()),
                                                   "unit": getattr(r[1], "unit", None),
+                                                  "resolution": getattr(r[1], "resolution", "timestamp"),
+                                                  "has_coordinates": getattr(r[1], "has_coordinates", None),
                                                   "timestamp_format": getattr(r[1], "timestamp_format", None)})
         touched = sorted(norm["station_id"].astype(str).unique())
-        result.update({"rows": len(norm), "stations": touched,
+        result.update({"rows": len(norm), "stations": touched, "resolution": getattr(rep, "resolution", "timestamp"),
                        "mapping": rep.to_dict() if hasattr(rep, "to_dict") else None})
+        if getattr(rep, "resolution", "timestamp") == "seasonal":
+            return await self._run_seasonal(step, emit, result, touched, timings, t0, lang, run_rag)
 
         # 2 QC layers, 3 classification
         from backend.qc import pipeline as qcp
@@ -194,6 +204,7 @@ class Orchestrator:
         forecasts = forecasts or {}
         if forecasts:
             await self._db(self._store_forecasts, forecasts)
+        await self._db(self._store_analytics, analytics, forecasts)
 
         # 6 risk + alerts (needs forecast; runs while RAG may still be generating)
         alerts = await step(6, lambda: self._db(self._alerts, clean, analytics, forecasts),
@@ -217,6 +228,112 @@ class Orchestrator:
                            "timings_s": timings, "stations": touched,
                            "alerts": [{k: a[k] for k in ("station_id", "trigger", "severity", "action")} for a in alerts]})
         return result
+
+    # ------------------------------------------------------------------ seasonal (year + season) pipeline
+    async def _run_seasonal(self, step, emit: Emit, result: dict, touched: list[str], timings: dict, t0: float,
+                            lang: str, run_rag: bool) -> dict:
+        """Steps 2-9 for coarse seasonal series: rule/statistical QC (no 6-hourly discriminator), seasonal analytics,
+        seasonal/annual forecasts, seasonal alerts; translation, RAG and tickets as in the DWLR path."""
+        from backend.alerts import seasonal as sal
+        from backend.analytics import seasonal as san
+        from backend.forecast import seasonal as sfc
+        from backend.qc import seasonal as sqc
+
+        def layers():
+            raw = sqc.latest_raw(self.conn, touched)
+            return sqc.classify(raw)
+        labelled = await step(2, lambda: self._db(layers),
+                              lambda r: {"readings": len(r), "method": sqc.METHOD,
+                                         "flagged": int((~r.usable).sum())})
+        qc_events = await step(3, lambda: self._db(sqc.persist, self.conn, labelled, touched),
+                               lambda r: sqc.summary(r, len(labelled)))
+        result["qc"] = sqc.summary(qc_events, len(labelled))
+        clean = await self._db(sqc.load_clean, self.conn, touched)
+        analytics = await step(4, lambda: asyncio.to_thread(san.analyze_all, clean), _risk_dist) or {}
+
+        rag_targets = sorted([s for s in analytics if analytics[s]["risk"]["level"] in ("High", "Critical")],
+                             key=lambda s: -analytics[s]["risk"]["score"])[:RAG_TOP_N] if run_rag else []
+        uy = {s: a["usable_years"] for s, a in analytics.items()}
+        fc_task = asyncio.create_task(step(5, lambda: asyncio.to_thread(sfc.forecast_all, clean, uy),
+                                           lambda r: {h: {"best": v.get("best"), "n_train": v.get("n_train"),
+                                                          "n_test": v.get("n_test"),
+                                                          "rmse": (v.get("models", {}).get(v.get("best"), {})
+                                                                   .get("rmse"))}
+                                                      for h, v in r[1]["horizons"].items()}))
+        rag_task = asyncio.create_task(step(7, lambda: asyncio.to_thread(self._rag_seasonal, analytics, rag_targets),
+                                            lambda r: {s: {"status": a["status"], "recs": len(a["recommendations"])}
+                                                       for s, a in r.items()}))
+        fc = await fc_task
+        forecasts, fc_report = fc if fc else ({}, {})
+        if fc_report:
+            sfc.save_report(fc_report)
+        await self._db(self._store_seasonal, analytics, forecasts)
+        alerts = await step(6, lambda: self._db(sal.process_all, self.conn, clean, analytics),
+                            lambda r: {"events": len(r), "raised": sum(e["action"] == "raised" for e in r)}) or []
+        rag = (await rag_task) or {}
+        translated = await step(8, lambda: self._db(self._translate, alerts, rag, lang),
+                                lambda r: {"alerts": len(r["alerts"]), "offline_mode": r["offline_mode"]})
+        tickets = await step(9, lambda: self._db(self._tickets, alerts, rag), lambda r: {"tickets": len(r)})
+        result.update({"analytics_summary": _risk_dist(analytics), "forecast_report": fc_report,
+                       "alerts_summary": {"events": len(alerts), "by_trigger": _count(alerts, "trigger"),
+                                          "by_action": _count(alerts, "action")},
+                       "alerts": alerts[:200], "rag": rag,
+                       "translation": {**(translated or {}), "alerts": (translated or {}).get("alerts", [])[:200]},
+                       "tickets": tickets, "timings_s": timings, "total_s": round(time.perf_counter() - t0, 3)})
+        result["stations_count"] = len(touched)
+        result["stations"] = touched[:200]
+        result = json_safe(result)
+        await _emit(emit, {"type": "pipeline_done", "run_id": result["run_id"], "total_s": result["total_s"],
+                           "timings_s": timings, "stations": touched[:50], "stations_count": len(touched),
+                           "resolution": "seasonal",
+                           "alerts": [{k: a[k] for k in ("station_id", "trigger", "severity", "action")}
+                                      for a in alerts[:50]]})
+        return result
+
+    def _rag_seasonal(self, analytics: dict, targets: list[str]) -> dict:
+        if self.s.rag is None or not targets:
+            return {}
+        from backend.rag.engine import State, build_query
+        out = {}
+        for s in targets:
+            a = analytics[s]
+            t = a["slopes"].get(a["trend_season"] or "", {})
+            st = State(state=None, trend_m_per_year=(0.2 if (t.get("slope_m_per_yr") or 0) > 0.1 else None),
+                       season="pre-monsoon", risk_level=a["risk"]["level"])
+            key = build_query(st)[0]
+            if key not in self.s.rag_cache:
+                self.s.rag_cache[key] = self.s.rag.answer(st, llm_timeout=25).to_dict()
+            out[s] = self.s.rag_cache[key]
+        return out
+
+    def _store_seasonal(self, analytics: dict, forecasts: dict) -> None:
+        now = db.now_iso()
+        rows, frows = [], []
+        for s, a in analytics.items():
+            a = {**a, "forecast": forecasts.get(s, {})}
+            rows.append((s, "seasonal", a["risk"]["level"], float(a["risk"]["score"]), json.dumps(json_safe(a)), now))
+        for s, f in forecasts.items():
+            for h, v in f.items():
+                if v.get("available"):
+                    frows.append((s, now, h, v["target_period"][0], v["yhat_depth_m"], v["lo"], v["hi"], v["model"]))
+        self.conn.executemany("INSERT INTO station_analytics(station_id, resolution, risk, risk_score, payload, "
+                              "computed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET "
+                              "resolution=excluded.resolution, risk=excluded.risk, risk_score=excluded.risk_score, "
+                              "payload=excluded.payload, computed_at=excluded.computed_at", rows)
+        self.conn.executemany("INSERT INTO forecasts(station_id, issued_at, horizon, target_ts, yhat, lo, hi, model) "
+                              "VALUES (?,?,?,?,?,?,?,?)", frows)
+
+    def _store_analytics(self, analytics: dict, forecasts: dict) -> None:
+        """Persist the DWLR-path analytics summary so the dashboards can read risk/slopes without re-running."""
+        now = db.now_iso()
+        rows = []
+        for s, a in analytics.items():
+            pub = {**_analytics_public(a), "resolution": "timestamp", "forecast": forecasts.get(s, {})}
+            rows.append((s, "timestamp", a["risk"].level, float(a["risk"].score), json.dumps(json_safe(pub)), now))
+        self.conn.executemany("INSERT INTO station_analytics(station_id, resolution, risk, risk_score, payload, "
+                              "computed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET "
+                              "resolution=excluded.resolution, risk=excluded.risk, risk_score=excluded.risk_score, "
+                              "payload=excluded.payload, computed_at=excluded.computed_at", rows)
 
     # ------------------------------------------------------------------ step implementations
     def _load_clean(self, sids: list[str]) -> dict:
@@ -382,6 +499,20 @@ def _qc_summary(events: list[dict] | None) -> dict:
         by[e["label"]] = by.get(e["label"], 0) + 1
     return {"events": len(events), "by_label": by,
             "escalations": sum(1 for e in events if e.get("escalate"))}
+
+
+def _count(items: list[dict], key: str) -> dict:
+    out: dict = {}
+    for e in items:
+        out[e[key]] = out.get(e[key], 0) + 1
+    return out
+
+
+def _risk_dist(analytics: dict | None) -> dict:
+    analytics = analytics or {}
+    return {"stations": len(analytics),
+            "risk": _count([{"r": a["risk"]["level"]} for a in analytics.values()], "r"),
+            "low_confidence": sum(1 for a in analytics.values() if a.get("low_confidence"))}
 
 
 def _analytics_public(a: dict) -> dict:
