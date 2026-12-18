@@ -196,6 +196,8 @@ def snapshots(conn, job: Job) -> None:
         cs = set(g.cell_id)
         out = {"region": key, "cells": len(cs), "stations": int(g.station_id.nunique()),
                "cached_as_of": last, "missing": []}
+        if key == "ALL":
+            out["districts"] = sorted(k for k in regions if k != "ALL")
         f = fc[fc.cell_id.isin(cs)] if len(fc) else fc
         if len(f):
             cur = f[f.variable == "current_temp_c"]
