@@ -1,0 +1,74 @@
+{
+  "7d": {
+    "persistence": {
+      "rmse": 0.4235,
+      "mae": 0.2883,
+      "nse": 0.9989,
+      "kge": 0.9987,
+      "skill_vs_persistence": 0.0
+    },
+    "seasonal_mean": {
+      "rmse": 0.8339,
+      "mae": 0.5985,
+      "nse": 0.9956,
+      "kge": 0.9828,
+      "skill_vs_persistence": -2.9437
+    },
+    "xgboost": {
+      "rmse": 0.3545,
+      "mae": 0.2551,
+      "nse": 0.9992,
+      "kge": 0.9941,
+      "skill_vs_persistence": 0.2948
+    },
+    "n_folds": 2
+  },
+  "1m": {
+    "persistence": {
+      "rmse": 1.4158,
+      "mae": 1.0348,
+      "nse": 0.9875,
+      "kge": 0.9908,
+      "skill_vs_persistence": 0.0
+    },
+    "seasonal_mean": {
+      "rmse": 0.8551,
+      "mae": 0.6217,
+      "nse": 0.9954,
+      "kge": 0.981,
+      "skill_vs_persistence": 0.6351
+    },
+    "xgboost": {
+      "rmse": 0.6054,
+      "mae": 0.4505,
+      "nse": 0.9977,
+      "kge": 0.9924,
+      "skill_vs_persistence": 0.8167
+    },
+    "n_folds": 2
+  },
+  "6m": {
+    "persistence": {
+      "rmse": 3.9723,
+      "mae": 3.4721,
+      "nse": 0.9026,
+      "kge": 0.9294,
+      "skill_vs_persistence": 0.0
+    },
+    "seasonal_mean": {
+      "rmse": 1.0392,
+      "mae": 0.7088,
+      "nse": 0.9933,
+      "kge": 0.9713,
+      "skill_vs_persistence": 0.9313
+    },
+    "xgboost": {
+      "rmse": 0.8949,
+      "mae": 0.6581,
+      "nse": 0.9949,
+      "kge": 0.9886,
+      "skill_vs_persistence": 0.9458
+    },
+    "n_folds": 2
+  }
+}
