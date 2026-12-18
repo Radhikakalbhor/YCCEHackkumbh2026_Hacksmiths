@@ -15,6 +15,10 @@ from backend.api.bus import bus
 from backend.ingest import mapper, service
 from backend.ingest.replay import ReplaySimulator
 
+from backend.qc import pipeline as qc_pipeline
+
+qc_pipeline.register()   # every ingested batch runs QC → discriminator → readings_clean / qc_events
+
 app = FastAPI(title="NeerSetu")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
