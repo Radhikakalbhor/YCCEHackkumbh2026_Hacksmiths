@@ -139,7 +139,7 @@ def copy_insert(conn, table: str, df: pd.DataFrame, cols: list[str], conflict: s
         cur.execute(f"TRUNCATE {tmp}")
         with cur.copy(f"COPY {tmp} ({', '.join(cols)}) FROM STDIN") as cp:
             for row in df[cols].itertuples(index=False, name=None):
-                cp.write_row([None if (isinstance(v, float) and v != v) else v for v in row])
+                cp.write_row([_py(v) for v in row])
         if conflict == "DO NOTHING":
             cur.execute(f"INSERT INTO {table} ({', '.join(cols)}) SELECT {', '.join(cols)} FROM {tmp} "
                         f"ON CONFLICT DO NOTHING")
@@ -150,6 +150,19 @@ def copy_insert(conn, table: str, df: pd.DataFrame, cols: list[str], conflict: s
         n = cur.rowcount
         cur.execute(f"DROP TABLE IF EXISTS {tmp}")
     return n
+
+
+def _py(v):
+    """COPY-safe python value: NaN/NA -> NULL, numpy scalars -> python, integral floats stay exact for INT columns."""
+    if v is None or v is pd.NA or v is pd.NaT:
+        return None
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+        v = v.item()
+    if isinstance(v, float):
+        if v != v:
+            return None
+        return int(v) if v.is_integer() and abs(v) < 2**53 else v      # "2" is valid for INT and DOUBLE columns
+    return v
 
 
 def read(conn, sql: str, params=()) -> pd.DataFrame:

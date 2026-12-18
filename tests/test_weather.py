@@ -230,3 +230,67 @@ def test_analytics_exclude_test_stations_and_never_upsample():
     assert len(s) == len(ts[::8])                                            # one value per real reading day, no fill
     lv = WA.season_levels(L["daily"])
     assert set(lv.season) <= {"pre", "post"} and (lv.n_days >= WA.MIN_WINDOW_DAYS).all() and len(lv) <= 2
+
+
+# ------------------------------------------------------------------ phase 6: API (roles, provenance, offline cache)
+def test_api_roles_provenance_and_offline_cache_fallback(monkeypatch):
+    import requests
+    from fastapi.testclient import TestClient
+    import backend.api.main as m
+    from backend.governance import auth
+    from backend.weather import jobs as J
+    from backend.weather import providers as P
+
+    m.STATE.update({"conn": None, "orch": None, "last_run": None})
+    m.preload(with_rag=False, with_forecast=False)
+    c = m.STATE["conn"]
+    _stations(c)
+    C.assign(c)
+    cid = "21.00_79.00"
+    d = pd.concat([_daily(cid, "2022-12-01", "2024-11-30", "rain_mm", lambda x: 8.0 if x.month in (7, 8) else 0.0),
+                   _daily(cid, "2022-12-01", "2024-11-30", "tmax_c", lambda x: 41.0 if x.month == 5 else 30.0)])
+    J.store_daily(c, d, 2015)
+    job = J.Job(c, "test")
+    J.derived(c, J.load_daily(c, 2015), job, recompute_normals=True)
+    fc = pd.DataFrame({"cell_id": cid, "issued_at": "2026-01-01T00:00:00+00:00", "date": pd.date_range("2026-01-01", periods=7).date,
+                       "kind": "forecast", "variable": "rain_mm", "value": 0.0, "category": "forecast", "source": FIX,
+                       "resolution": "daily/model grid", "fetched_at": "2026-01-01T00:00:00+00:00", "quality": "OK"})
+    store.copy_insert(c, "weather_forecast", fc, list(fc.columns))
+    c.commit()
+    # offline: the provider fails -> nothing new cached, the last cached forecast is still served
+    monkeypatch.setattr(P, "_get", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("offline")))
+    assert J.forecast(c, C.cells(c), job) == 0 and any("offline" in x or "forecast" in x for x in job.details["missing"])
+    J.snapshots(c, job)
+    for u, role in (("pm", "POLICYMAKER"), ("fo", "FIELD_OFFICER"), ("rs", "RESEARCHER")):
+        auth.create_user(c, u, role, "password-123")
+    c.commit()
+    try:
+        with TestClient(m.app) as client:
+            tok = {u: client.post("/auth/login", json={"username": u, "password": "password-123"}).json()["token"]
+                   for u in ("pm", "fo", "rs")}
+            h = lambda u: {"Authorization": f"Bearer {tok[u]}"}  # noqa: E731
+            assert client.get("/weather/summary").status_code == 401
+            assert client.get("/weather/summary", headers=h("fo")).status_code == 403          # no map access
+            assert client.get("/weather/skill", headers=h("pm")).status_code == 403           # metrics only
+            assert client.get("/weather/skill", headers=h("rs")).status_code == 200
+            f = client.get(f"/weather/forecast?cell_id={cid}", headers=h("pm")).json()
+            assert f["available"] and f["cached_as_of"].startswith("2026-01-01") and f["stale"] is True
+            prov = ("category", "source", "resolution", "fetched_at", "quality")
+            assert f["rows"] and all(all(r[k] for k in prov) for r in f["rows"])
+            s = client.get("/weather/series?station_id=V1&variable=rain_mm&limit=100", headers=h("pm")).json()
+            assert len(s["rows"]) == 100 and s["next_offset"] == 100 and all(all(r[k] for k in prov) for r in s["rows"])
+            a = client.get("/weather/season-agg?station_id=V1&variable=rain_mm&stat=interval_sum", headers=h("pm")).json()
+            assert a["rows"] and all(all(r[k] for k in prov) for r in a["rows"])
+            assert all(r["normal_low_confidence"] for r in a["rows"])                     # 2 years < 10 -> low confidence
+            assert client.get("/weather/series?station_id=atal-r1&variable=rain_mm", headers=h("pm")).status_code == 409
+            assert client.get("/weather/series?station_id=R31337_0_S0&variable=rain_mm", headers=h("pm")).status_code == 404
+            sm = client.get("/weather/summary", headers=h("pm")).json()
+            assert sm["available"] and sm["forecast_stale"] and sm["observed_indicators"]
+            for v in sm["observed_indicators"].values():
+                assert all(v[k] for k in prov)
+            pv = client.get("/weather/provenance", headers=h("pm")).json()
+            assert pv["sources"] and all(all(r[k] for k in ("category", "source", "resolution", "fetched_at")) for r in pv["sources"])
+            assert {(r["dataset"], r["location_kind"]) for r in pv["coverage"]} == {("atal_seasonal", "no_location"),
+                                                                                      ("vidarbha_6hourly", "station_coords")}
+    finally:
+        m.STATE.update({"conn": None, "orch": None})
