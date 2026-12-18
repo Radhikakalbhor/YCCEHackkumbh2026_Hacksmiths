@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useState } from 'react'
 import { api, setToken } from './api.js'
 import Policymaker from './pages/Policymaker.jsx'
 import Researcher from './pages/Researcher.jsx'
 import WaterManager from './pages/WaterManager.jsx'
 import FieldOfficer from './pages/FieldOfficer.jsx'
 import NormsNotice from './components/NormsNotice.jsx'
+const Explorer3D = lazy(() => import('./pages/Explorer3D.jsx'))
 
 const PAGES = { POLICYMAKER: Policymaker, RESEARCHER: Researcher, WATER_MANAGER: WaterManager, FIELD_OFFICER: FieldOfficer }
-const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks' }
+const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks', EXPLORER: '3D Groundwater Explorer' }
+const explorer = <Suspense fallback={<div className="muted">Loading map…</div>}><Explorer3D /></Suspense>
 
 const Logo = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -45,19 +47,22 @@ export default function App() {
   useEffect(() => { localStorage.setItem('ns_lang', lang) }, [lang])
   if (!me) return <Login onLogin={(r) => setMe({ role: r.role, name: r.username, permissions: r.permissions })} />
   const roles = me.role === 'ADMIN' ? Object.keys(PAGES) : [me.role]
+  const exploring = view === 'EXPLORER'
   const role = view && roles.includes(view) ? view : roles[0]
   const Page = PAGES[role]
   if (role === 'FIELD_OFFICER' && roles.length === 1) {          // mobile-first PWA: no sidebar
     return (<main className="content"><div className="page-head"><div className="brand"><Logo /> NeerSetu</div>
-      <span className="sp" style={{ flex: 1 }} /><button onClick={() => { setToken(''); setMe(null) }}>Sign out</button></div>
-      <Page me={me} lang={lang} /></main>)
+      <span className="sp" style={{ flex: 1 }} /><button onClick={() => setView(exploring ? null : 'EXPLORER')}>{exploring ? 'Field tasks' : '3D explorer'}</button>
+      <button onClick={() => { setToken(''); setMe(null) }}>Sign out</button></div>
+      {exploring ? explorer : <Page me={me} lang={lang} />}</main>)
   }
   return (
     <div className="shell">
       <aside className="side">
         <div className="brand"><Logo /> NeerSetu</div>
         <nav className="nav" aria-label="dashboards">
-          {roles.map((r) => <button key={r} aria-current={r === role ? 'page' : undefined} onClick={() => setView(r)}>{TITLES[r]}</button>)}
+          {roles.map((r) => <button key={r} aria-current={!exploring && r === role ? 'page' : undefined} onClick={() => setView(r)}>{TITLES[r]}</button>)}
+          <button aria-current={exploring ? 'page' : undefined} onClick={() => setView('EXPLORER')}>{TITLES.EXPLORER}</button>
         </nav>
         <div className="grow" />
         <label className="field">language
@@ -68,9 +73,8 @@ export default function App() {
         <button onClick={() => { setToken(''); setMe(null) }}>Sign out</button>
       </aside>
       <main className="content">
-        <div className="page-head"><h1>{TITLES[role]}</h1></div>
-        <NormsNotice />
-        <Page me={me} lang={lang} />
+        <div className="page-head"><h1>{TITLES[exploring ? 'EXPLORER' : role]}</h1></div>
+        {exploring ? explorer : <><NormsNotice /><Page me={me} lang={lang} /></>}
       </main>
     </div>
   )

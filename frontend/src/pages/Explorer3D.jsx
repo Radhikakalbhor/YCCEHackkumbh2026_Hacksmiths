@@ -1,0 +1,215 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import maplibregl from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
+import { api, fmt, riskClass, RISK_COLORS, RISK_ORDER, SEASON_LABEL } from '../api.js'
+import StationDetail from '../components/StationDetail.jsx'
+import { boundsOf, latestReading, RISK_RANK, splitWells, toGeoJSON } from '../explorer/wells.js'
+
+// Key-free sources; every URL is overridable via VITE_* env vars.
+const ENV = import.meta.env
+const STYLE_URL = ENV.VITE_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/liberty'
+const STYLE_FALLBACK_URL = ENV.VITE_MAP_STYLE_FALLBACK_URL || 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json'
+const TERRAIN_TILES = ENV.VITE_TERRAIN_TILES_URL || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+const TERRAIN_ATTR = ENV.VITE_TERRAIN_ATTRIBUTION || 'Terrain: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen Terrain Tiles (AWS)</a>'
+const EXAG = Number(ENV.VITE_TERRAIN_EXAGGERATION) || 1.5
+const NAGPUR = [79.0882, 21.1458]          // default view only when no well has coordinates
+const BLANK_STYLE = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#e2e8f0' } }] }
+const QC_OUTLINE = '#a21caf'
+
+async function fetchOk(url, ms = 6000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms)
+  try { const r = await fetch(url, { signal: ac.signal }); if (!r.ok) throw new Error(r.status); return r } finally { clearTimeout(t) }
+}
+async function loadStyle() {
+  for (const u of [STYLE_URL, STYLE_FALLBACK_URL]) {
+    try { return { style: await (await fetchOk(u)).json(), online: true } } catch { /* try next */ }
+  }
+  return { style: BLANK_STYLE, online: false }
+}
+async function terrainReachable() {
+  try { await fetchOk(TERRAIN_TILES.replace('{z}', '0').replace('{x}', '0').replace('{y}', '0'), 5000); return true } catch { return false }
+}
+
+const riskColorExpr = (prop) => ['match', ['get', prop], ...Object.entries(RISK_RANK).flatMap(([k, r]) => [r, RISK_COLORS[k] || '#64748b']), '#64748b']
+
+function addWellLayers(map, hasGlyphs) {
+  map.addSource('wells', {
+    type: 'geojson', data: toGeoJSON([]), cluster: true, clusterRadius: 45, clusterMaxZoom: 11,
+    clusterProperties: { maxRank: ['max', ['get', 'rank']], anyQc: ['max', ['get', 'qc']] },
+  })
+  map.addLayer({ id: 'clusters', type: 'circle', source: 'wells', filter: ['has', 'point_count'], paint: {
+    'circle-color': riskColorExpr('maxRank'), 'circle-opacity': 0.9,
+    'circle-radius': ['step', ['get', 'point_count'], 14, 20, 18, 100, 24, 500, 30],
+    'circle-stroke-width': ['case', ['==', ['get', 'anyQc'], 1], 3, 1.5],
+    'circle-stroke-color': ['case', ['==', ['get', 'anyQc'], 1], QC_OUTLINE, '#ffffff'] } })
+  if (hasGlyphs) {
+    map.addLayer({ id: 'cluster-count', type: 'symbol', source: 'wells', filter: ['has', 'point_count'],
+      layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 12 }, paint: { 'text-color': '#ffffff' } })
+  }
+  map.addLayer({ id: 'wells-pt', type: 'circle', source: 'wells', filter: ['!', ['has', 'point_count']], paint: {
+    'circle-color': riskColorExpr('rank'), 'circle-radius': 7,
+    'circle-stroke-width': ['case', ['==', ['get', 'qc'], 1], 3, 1.5],
+    'circle-stroke-color': ['case', ['==', ['get', 'qc'], 1], QC_OUTLINE, '#ffffff'] } })
+}
+
+function enableTerrain(map) {
+  const dem = { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 256, maxzoom: 15, attribution: TERRAIN_ATTR }
+  map.addSource('terrain-dem', dem)
+  map.addSource('hillshade-dem', { ...dem, attribution: undefined })
+  const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol')?.id
+  map.addLayer({ id: 'hillshade', type: 'hillshade', source: 'hillshade-dem', paint: { 'hillshade-exaggeration': 0.35 } }, firstSymbol)
+  map.setTerrain({ source: 'terrain-dem', exaggeration: EXAG })
+  if (map.setSky) map.setSky({ 'sky-color': '#7dd3fc', 'horizon-color': '#e0f2fe', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-color': '#e2e8f0' })
+}
+
+function disableTerrain(map) {
+  try { map.setTerrain(null) } catch { /* already off */ }
+  if (map.getLayer('hillshade')) map.removeLayer('hillshade')
+  map.easeTo({ pitch: 0, duration: 0 })
+}
+
+export default function Explorer3D() {
+  const el = useRef(null), mapRef = useRef(null)
+  const [stations, setStations] = useState(null), [err, setErr] = useState('')
+  const [ready, setReady] = useState(false), [notice, setNotice] = useState('')
+  const [riskOn, setRiskOn] = useState(() => new Set(RISK_ORDER))
+  const [sel, setSel] = useState(null), [detail, setDetail] = useState(null)
+
+  useEffect(() => { api('/map').then(setStations).catch((e) => setErr(String(e))) }, [])
+  const all = useMemo(() => splitWells(stations || []), [stations])
+  const view = useMemo(() => splitWells(stations || [], riskOn), [stations, riskOn])
+  const byId = useMemo(() => Object.fromEntries((stations || []).map((s) => [s.station_id, s])), [stations])
+
+  // Map lifecycle: created once stations are known (initial view depends on them), removed on unmount.
+  useEffect(() => {
+    if (!stations || !el.current) return
+    let cancelled = false, map, ro
+    ;(async () => {
+      const [{ style, online }, terrainOk] = await Promise.all([loadStyle(), terrainReachable()])
+      if (cancelled) return
+      const b = boundsOf(all.plotted)
+      map = new maplibregl.Map({
+        container: el.current, style, center: NAGPUR, zoom: 8, pitch: terrainOk ? 60 : 0, maxPitch: 85,
+        attributionControl: { compact: true },
+      })
+      mapRef.current = map
+      if (import.meta.env.DEV) window.__nsExplorerMap = map      // dev-only handle for automated UI checks
+      map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right')
+      map.addControl(new maplibregl.ScaleControl(), 'bottom-left')
+      let terrainOn = false
+      map.on('error', (e) => {                                 // handled here so nothing reaches the console
+        const sid = e?.sourceId || ''
+        if ((sid === 'terrain-dem' || sid === 'hillshade-dem') && terrainOn) {
+          terrainOn = false; disableTerrain(map); setNotice('3D terrain unavailable (offline)')
+        }
+      })
+      map.on('load', () => {
+        if (cancelled) return
+        if (terrainOk) { enableTerrain(map); terrainOn = true }
+        addWellLayers(map, !!style.glyphs)
+        if (b) map.fitBounds(b, { padding: 60, maxZoom: 12, duration: 0, pitch: terrainOk ? 60 : 0 })
+        if (!terrainOk) setNotice(online ? '3D terrain unavailable (offline)' : '3D terrain unavailable (offline) · basemap unavailable, showing markers only')
+        map.on('click', 'clusters', async (e) => {
+          const f = e.features[0]
+          const z = await map.getSource('wells').getClusterExpansionZoom(f.properties.cluster_id)
+          map.easeTo({ center: f.geometry.coordinates, zoom: z })
+        })
+        map.on('click', 'wells-pt', (e) => setSel(e.features[0].properties.id))
+        for (const l of ['clusters', 'wells-pt']) {
+          map.on('mouseenter', l, () => { map.getCanvas().style.cursor = 'pointer' })
+          map.on('mouseleave', l, () => { map.getCanvas().style.cursor = '' })
+        }
+        setReady(true)
+      })
+      ro = new ResizeObserver(() => map.resize())
+      ro.observe(el.current)
+    })()
+    return () => { cancelled = true; ro?.disconnect(); map?.remove(); mapRef.current = null; setReady(false) }
+  }, [stations]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (ready) mapRef.current?.getSource('wells')?.setData(toGeoJSON(view.plotted))
+  }, [ready, view])
+
+  const toggle = (k) => setRiskOn((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n })
+  const counts = useMemo(() => all.plotted.reduce((m, w) => ({ ...m, [w.risk]: (m[w.risk] || 0) + 1 }), {}), [all])
+
+  return (
+    <div className="explorer">
+      <div className="row explorer-bar">
+        {RISK_ORDER.map((k) => (
+          <label key={k} className={`badge ${riskClass(k)}`} style={{ opacity: riskOn.has(k) ? 1 : 0.4, cursor: 'pointer' }}>
+            <input type="checkbox" checked={riskOn.has(k)} onChange={() => toggle(k)} style={{ marginRight: 4 }} />{k} ({counts[k] || 0})
+          </label>))}
+        <span className="chip"><span className="qc-dot" /> QC-flagged outline</span>
+        <span className="sp" style={{ flex: 1 }} />
+        {stations && <span className="muted">{view.plotted.length.toLocaleString()} of {all.plotted.length.toLocaleString()} wells with coordinates shown · {all.missing.length.toLocaleString()} without coordinates</span>}
+      </div>
+      {err && <p className="err">{err}</p>}
+      <div className="explorer-stage">
+        <div ref={el} className="explorer-map" role="region" aria-label="3D groundwater map" />
+        {!stations && !err && <div className="explorer-overlay">Loading stations…</div>}
+        {notice && <div className="explorer-notice" role="status">{notice}</div>}
+        {stations && all.plotted.length === 0 && (
+          <div className="explorer-overlay card" role="status">
+            <h2>No wells to plot</h2>
+            <p>{all.missing.length.toLocaleString()} well(s) have no latitude/longitude in the source data, so they are not placed on the map.
+              Coordinates are never generated or guessed. Supply a station metadata file with lat/lon to enable markers.</p>
+          </div>)}
+        {sel && byId[sel] && <WellPanel st={byId[sel]} onClose={() => setSel(null)} onDetail={() => setDetail(sel)} />}
+      </div>
+      {detail && (
+        <div className="explorer-modal" role="dialog" aria-modal="true" aria-label="Station detail" onClick={(e) => e.target === e.currentTarget && setDetail(null)}>
+          <div className="explorer-modal-body">
+            <div className="row" style={{ justifyContent: 'flex-end' }}><button onClick={() => setDetail(null)}>Close</button></div>
+            <StationDetail stationId={detail} />
+          </div>
+        </div>)}
+    </div>
+  )
+}
+
+const NA = <span className="muted">not available</span>
+
+function WellPanel({ st, onClose, onDetail }) {
+  const [series, setSeries] = useState(null), [an, setAn] = useState(null), [err, setErr] = useState('')
+  useEffect(() => {
+    setSeries(null); setAn(null); setErr('')
+    const id = encodeURIComponent(st.station_id)
+    Promise.all([api(`/stations/${id}/series`), api(`/stations/${id}/analytics`)])
+      .then(([s, a]) => { setSeries(s); setAn(a) }).catch((e) => setErr(String(e)))
+  }, [st.station_id])
+  const last = latestReading(series)
+  const a = an?.analytics, meta = an?.station?.meta || {}
+  const seasonal = (series?.resolution || st.resolution) === 'seasonal'
+  const risk = a?.risk?.level || a?.risk || st.risk
+  const period = last ? (last.period.ts ? String(last.period.ts).replace('T', ' ').slice(0, 16) : `${SEASON_LABEL[last.period.season] || last.period.season} ${last.period.year}`) : null
+  return (
+    <aside className="explorer-panel card" aria-label="Well information">
+      <div className="card-head">
+        <h2 className="mono" style={{ fontSize: 14, wordBreak: 'break-all' }}>{st.station_id}</h2>
+        <span className="sp" /><button onClick={onClose} aria-label="Close panel">×</button>
+      </div>
+      {err && <p className="err">{err}</p>}
+      {!series && !err && <p className="muted">Loading…</p>}
+      <dl className="kv">
+        <dt>name</dt><dd>{st.name || NA}</dd>
+        <dt>block</dt><dd>{meta.block || NA}</dd>
+        <dt>district</dt><dd>{st.district || NA}</dd>
+        <dt>resolution</dt><dd><span className="chip">{seasonal ? 'seasonal' : 'live'}</span></dd>
+        <dt>latest depth</dt><dd>{last ? <>{fmt(last.depth)} m bgl <span className="muted">· {period}</span></> : NA}</dd>
+        <dt>risk class</dt><dd>{risk ? <span className={`badge ${riskClass(risk)}`}>{risk}</span> : NA}</dd>
+        <dt>QC (latest)</dt><dd>{last?.label ? <>{last.label}{last.reason ? <span className="muted"> · {last.reason}</span> : null}</> : NA}</dd>
+        <dt>QC flags</dt><dd>{st.qc_flags ?? 0}</dd>
+        {seasonal ? <>
+          <dt>slope (pre)</dt><dd>{a?.slopes?.pre?.slope_m_per_yr != null ? `${fmt(a.slopes.pre.slope_m_per_yr, 3)} m/yr` : NA}</dd>
+          <dt>slope (post)</dt><dd>{a?.slopes?.post?.slope_m_per_yr != null ? `${fmt(a.slopes.post.slope_m_per_yr, 3)} m/yr` : NA}</dd>
+        </> : <>
+          <dt>30-day slope</dt><dd>{a?.slope_30d_m_per_day != null ? `${fmt(a.slope_30d_m_per_day * 100, 2)} cm/day` : NA}</dd>
+          <dt>annual trend</dt><dd>{a?.trend_m_per_year != null ? `${fmt(a.trend_m_per_year, 3)} m/yr` : NA}</dd>
+        </>}
+      </dl>
+      <div className="row" style={{ marginTop: 8 }}><button className="primary" onClick={onDetail}>Open station detail</button></div>
+    </aside>
+  )
+}

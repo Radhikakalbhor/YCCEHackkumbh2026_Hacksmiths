@@ -253,6 +253,9 @@ async def map_layer(c: dict = Depends(need("view_map"))):
         st["risk_source"] = st["risk_analytics"].notna().map({True: "analytics", False: "open_alerts"})
         st["open_alerts"] = st.station_id.map(al.groupby("station_id").size()).fillna(0).astype(int)
         st["has_coords"] = st.lat.notna() & st.lon.notna() & st.lat.between(-90, 90) & st.lon.between(-180, 180)
+        qf = pd.read_sql_query("SELECT station_id, COUNT(*) n FROM qc_events WHERE label NOT IN "
+                               "('NORMAL','TRUE_DEPLETION','STATUS_MISSING','GAP') GROUP BY station_id", cn)
+        st["qc_flags"] = st.station_id.map(qf.set_index("station_id").n).fillna(0).astype(int)  # sensor/QC faults
         rain = pd.read_sql_query("SELECT station_id, SUM(rainfall_mm) AS rain_30d FROM readings_raw WHERE ts >= "
                                  "(SELECT datetime(MAX(ts), '-30 days') FROM readings_raw) GROUP BY station_id", cn)
         return st.drop(columns="risk_analytics").merge(rain, on="station_id", how="left")
