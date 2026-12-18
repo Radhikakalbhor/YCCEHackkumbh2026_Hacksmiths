@@ -1,11 +1,14 @@
 """Weather backfill / refresh jobs (precompute everything the API serves).
 
-    python -m backend.weather.jobs backfill [--skip-reanalysis] [--only reanalysis|imd|derived|forecast]
-    python -m backend.weather.jobs refresh            # forecast + derived recompute (no long downloads)
+    python -m backend.weather.jobs backfill [--skip-reanalysis] [--only reanalysis|imd|derived|forecast] [--dry-run]
+    python -m backend.weather.jobs refresh [--dry-run]   # forecast + derived recompute (no long downloads)
     (run.ps1 weather-backfill / weather-refresh)
 
-Each step degrades gracefully: an unreachable source is logged in weather_jobs and the rest continues.
-Raw weather rows are append-only (ON CONFLICT DO NOTHING)."""
+Daily history and forecast archives are written LOCALLY (Parquet under config.WEATHER["local_dir"], append-only).
+Supabase receives only small aggregates (compact season aggregates, last-90-day weather_recent, latest forecast
+issue, normals, indicators, snapshots); every Supabase write prints a size estimate first and is refused above
+config.WEATHER["supabase_cap_mb"]. --dry-run prints the estimates and writes nothing to Supabase.
+Each step degrades gracefully: an unreachable source is logged in weather_jobs and the rest continues."""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +25,7 @@ from backend.weather import providers as P
 from backend.weather import store
 
 W = config.WEATHER
+DRY = {"on": False}
 DAILY_COLS = ["cell_id", "date", "variable", "value", "category", "source", "resolution", "fetched_at", "quality"]
 FC_VARS = {"precipitation_sum": "rain_mm", "precipitation_probability_max": "rain_prob_pct",
            "temperature_2m_max": "tmax_c", "temperature_2m_min": "tmin_c", "et0_fao_evapotranspiration": "et0_mm"}
@@ -34,6 +38,9 @@ def log(msg: str) -> None:
 class Job:
     def __init__(self, conn, name: str):
         self.conn, self.name, self.details = conn, name, {"steps": {}, "missing": []}
+        self.id = None
+        if DRY["on"]:
+            return
         self.id = int(conn.execute("INSERT INTO weather_jobs(job, started_at, status) VALUES (?,?,?) RETURNING id",
                                    (name, db.now_iso(), "running")).fetchone()[0])
         conn.commit()
@@ -47,6 +54,8 @@ class Job:
         log(f"MISSING {what}")
 
     def done(self, status="ok"):
+        if self.id is None:
+            return
         self.conn.execute("UPDATE weather_jobs SET finished_at=?, status=?, details=? WHERE id=?",
                           (db.now_iso(), status, json.dumps(self.details, default=str), self.id))
         self.conn.commit()
@@ -73,29 +82,60 @@ def imd_daily(cells_df: pd.DataFrame, years: list[int], job: Job, download: bool
 
 
 def store_daily(conn, df: pd.DataFrame, since: int) -> int:
+    """Daily values -> LOCAL append-only history (existing keys kept). Returns rows added."""
     if df.empty:
         return 0
     d = df[pd.to_datetime(df.date).dt.year >= since].copy()
-    d["fetched_at"] = db.now_iso()
-    n = store.copy_insert(conn, "weather_daily", d, DAILY_COLS)
+    if "fetched_at" not in d or d["fetched_at"].isna().all():
+        d["fetched_at"] = db.now_iso()
+    return store.local_append("weather_daily", d[DAILY_COLS], ["cell_id", "date", "variable"])
+
+
+def push_recent(conn, job: Job) -> int:
+    """Last RECENT_DAYS days per cell from local history -> weather_recent (Supabase), older rows pruned."""
+    d = store.local_daily(start=(pd.Timestamp.now() - pd.Timedelta(days=4 * 365)).date().isoformat())
+    if d.empty:
+        job.missing("no local daily history for weather_recent")
+        return 0
+    src = store.source_ids(conn, d)
+    w = store.recent_wide(d, src)
+    have = conn.execute("SELECT COUNT(*) FROM weather_recent").fetchone()[0]
+    if not store.guard(conn, "weather_recent", len(w), replaced_rows=have, dry_run=DRY["on"], log=log):
+        conn.rollback()
+        return 0
+    cols = list(w.columns)
+    n = store.write_chunked(conn, "weather_recent", w, cols, conflict="UPDATE", key=["cell_id", "date"])
+    lo = w.groupby("cell_id")["date"].min()
+    for cid, first in lo.items():
+        conn.execute("DELETE FROM weather_recent WHERE cell_id=%s AND date < %s", (cid, first))
     conn.commit()
+    job.step("weather_recent_rows", n)
     return n
 
 
 def reanalysis(conn, cells_df: pd.DataFrame, job: Job, start: str, end: str) -> int:
-    df, fails = P.openmeteo_archive(cells_df, start, end, batch=1, pause_s=W["archive_pause_s"], log=log)
-    for f in fails:
-        job.missing(f"Open-Meteo archive: {f}")
-    n = store_daily(conn, df, int(start[:4])) if len(df) else 0
-    job.step("reanalysis_rows_inserted", n)
-    return n
+    """Per cell: fetch, store immediately (resumable: cells already covered for [start, end] are skipped)."""
+    have = store.local_daily(variables=["et0_mm"])
+    have = have.groupby("cell_id").date.agg(a="min", b="max").reset_index() if len(have) else \
+        pd.DataFrame(columns=["cell_id", "a", "b"])
+    done = set(have[(pd.to_datetime(have.a) <= pd.Timestamp(start)) & (pd.to_datetime(have.b) >= pd.Timestamp(end))].cell_id)
+    todo = cells_df[~cells_df.cell_id.isin(done)]
+    job.step("reanalysis_cells_todo", f"{len(todo)} of {len(cells_df)} (resumed: {len(done)} already stored)")
+    total = 0
+    for k in range(len(todo)):
+        df, fails = P.openmeteo_archive(todo.iloc[k:k + 1], start, end, batch=1, pause_s=W["archive_pause_s"],
+                                        log=lambda m: None)
+        for f in fails:
+            job.missing(f"Open-Meteo archive: {f}")
+        total += store_daily(conn, df, int(start[:4])) if len(df) else 0
+        log(f"reanalysis cell {k + 1}/{len(todo)} stored (rows so far {total})")
+    job.step("reanalysis_rows_inserted", total)
+    return total
 
 
 def load_daily(conn, since: int) -> pd.DataFrame:
-    d = store.read(conn, "SELECT cell_id, date, variable, value, category, source, resolution, quality FROM weather_daily "
-                         "WHERE date >= %s", (f"{since}-01-01",))
-    d["date"] = pd.to_datetime(d["date"])
-    return d
+    """Historical daily weather comes from the LOCAL store, never from Supabase."""
+    return store.local_daily(start=f"{since}-01-01")
 
 
 def derived(conn, daily: pd.DataFrame, job: Job, recompute_normals: bool) -> None:
@@ -108,22 +148,36 @@ def derived(conn, daily: pd.DataFrame, job: Job, recompute_normals: bool) -> Non
         daily = daily.drop_duplicates(["cell_id", "date", "variable"])
     years = sorted(daily.date.dt.year.unique().tolist())
     agg = I.season_aggregates(daily, years, now)
-    n = store.copy_insert(conn, "weather_season_agg", agg, list(agg.columns), conflict="UPDATE",
-                          key=["cell_id", "year", "season", "variable", "stat"])
-    job.step("season_agg_rows", n)
+    if recompute_normals:                                  # full backfill only: keep the complete long form locally
+        agg.to_parquet(store.local_path("weather_season_agg_long"), index=False)
+    if len(agg) and not recompute_normals:
+        # refresh: the first year's pre-monsoon interval starts before the local data -> never overwrite it
+        agg = agg[agg.year > min(years)]
+    if len(agg):
+        src = store.source_ids(conn, agg)
+        comp = store.to_compact(agg, src, now)
+        have = conn.execute("SELECT COUNT(*) FROM weather_season_agg").fetchone()[0]
+        if store.guard(conn, "weather_season_agg", len(comp), replaced_rows=have, dry_run=DRY["on"], log=log):
+            n = store.write_chunked(conn, "weather_season_agg", comp, list(comp.columns), conflict="UPDATE",
+                                    key=["cell_id", "year", "season"])
+            job.step("season_agg_rows (compact)", n)
+        else:
+            conn.rollback()
     if recompute_normals:
         nm = I.normals(agg, W["normals_baseline"], now)
-        store.copy_insert(conn, "climatology_normals", nm, list(nm.columns), conflict="UPDATE",
-                          key=["cell_id", "season", "variable", "stat"])
+        if store.guard(conn, "climatology_normals", len(nm), replaced_rows=len(nm), dry_run=DRY["on"], log=log):
+            store.write_chunked(conn, "climatology_normals", nm, list(nm.columns), conflict="UPDATE",
+                                key=["cell_id", "season", "variable", "stat"])
         job.step("normals_rows", len(nm))
         lc = nm.groupby("variable").agg(n_years=("n_years", "max"), low=("low_confidence", "mean"))
         job.step("normals_baseline_years", lc.to_dict("index"))
     else:
         nm = store.read(conn, "SELECT * FROM climatology_normals")
-    ind = I.current_indicators(daily[daily.date.dt.year >= W["history_start"]], nm, agg, now)
-    store.copy_insert(conn, "weather_indicators", ind, list(ind.columns), conflict="UPDATE",
-                      key=["cell_id", "as_of", "indicator"])
-    job.step("indicator_rows", len(ind))
+    ind = I.current_indicators(daily[daily.date.dt.year >= W["daily_store_start"]], nm, agg, now)
+    if store.guard(conn, "weather_indicators", len(ind), replaced_rows=len(ind), dry_run=DRY["on"], log=log):
+        store.write_chunked(conn, "weather_indicators", ind, list(ind.columns), conflict="UPDATE",
+                            key=["cell_id", "as_of", "indicator"])
+        job.step("indicator_rows", len(ind))
     conn.commit()
 
 
@@ -158,7 +212,11 @@ def forecast(conn, cells_df: pd.DataFrame, job: Job) -> int:
                               "resolution": "15-min/model grid", "fetched_at": now,
                               "quality": np.where(cur.current_temp_c.isna(), "MISSING", "OK")}))
     out = pd.concat(rows, ignore_index=True)
-    n = store.copy_insert(conn, "weather_forecast", out, list(out.columns))
+    store.local_append("weather_forecast", out, ["cell_id", "issued_at", "date", "variable"])   # full archive, local
+    if not store.guard(conn, "weather_forecast", len(out), replaced_rows=len(out), dry_run=DRY["on"], log=log):
+        return 0
+    n = store.write_chunked(conn, "weather_forecast", out, list(out.columns))
+    conn.execute("DELETE FROM weather_forecast WHERE issued_at < %s", (issued,))   # Supabase keeps the latest issue
     conn.commit()
     job.step("forecast_rows", n)
     return n
@@ -229,10 +287,9 @@ def snapshots(conn, job: Job) -> None:
         if not obs:
             out["missing"].append("no observed indicators")
         rows.append(("summary", key, "weather_summary", out["cells"], json.dumps(out, default=str), now))
-    srcs = store.read(conn, "SELECT variable, category, source, resolution, MIN(date) AS first_date, MAX(date) AS last_date, "
-                            "MAX(fetched_at) AS fetched_at, COUNT(DISTINCT cell_id) AS cells, "
-                            "SUM(CASE WHEN quality='MISSING' THEN 1 ELSE 0 END) AS missing_days FROM weather_daily "
-                            "GROUP BY 1, 2, 3, 4 ORDER BY 1")
+    srcs = store.local_summary()                      # coverage of the LOCAL daily history
+    if srcs.empty:
+        srcs = store.sources_table(conn)
     nm = store.read(conn, "SELECT variable, MIN(baseline_start) AS baseline_start, MAX(baseline_end) AS baseline_end, "
                           "MIN(n_years) AS min_years, MAX(n_years) AS max_years, "
                           "SUM(CASE WHEN low_confidence THEN 1 ELSE 0 END) AS low_confidence_rows, COUNT(*) AS rows, "
@@ -241,7 +298,9 @@ def snapshots(conn, job: Job) -> None:
             "forecast": {"source": "Open-Meteo Forecast API", "last_issued_at": last}}
     rows.append(("meta", "ALL", "provenance", None, json.dumps(meta, default=str), now))
     df = pd.DataFrame(rows, columns=["scope", "key", "analysis", "n", "payload", "computed_at"])
-    store.copy_insert(conn, "weather_gw_analytics", df, list(df.columns), conflict="UPDATE", key=["scope", "key", "analysis"])
+    if store.guard(conn, "weather_gw_analytics", len(df), replaced_rows=len(df), dry_run=DRY["on"], log=log):
+        store.write_chunked(conn, "weather_gw_analytics", df, list(df.columns), conflict="UPDATE",
+                            key=["scope", "key", "analysis"])
     conn.commit()
     job.step("snapshots", len(df))
 
@@ -251,12 +310,14 @@ def _jsonable(df: pd.DataFrame) -> list[dict]:
 
 
 def run(task: str, only: str | None = None, skip_reanalysis: bool = False,
-        reanalysis_start: str = "2022-11-01", reanalysis_end: str = "2025-12-31") -> dict:
+        reanalysis_start: str = "2022-11-01", reanalysis_end: str = "2025-12-31", dry_run: bool = False) -> dict:
+    DRY["on"] = dry_run
     conn = db.connect()
-    db.init_db(conn)
+    store.init(conn)                    # weather tables only (never re-creates triggers on existing tables)
     job = Job(conn, f"weather-{task}" + (f":{only}" if only else ""))
     try:
-        m = C.assign(conn)
+        if not dry_run:
+            C.assign(conn)
         job.step("coverage", C.coverage(conn))
         cdf = C.cells(conn)
         job.step("cells", len(cdf))
@@ -265,22 +326,26 @@ def run(task: str, only: str | None = None, skip_reanalysis: bool = False,
             if only in (None, "imd", "derived"):
                 yrs = list(range(W["normals_baseline"][0], last_complete_year() + 1))
                 imd = imd_daily(cdf, yrs, job, download=only != "derived")
+                conn.reconnect()                # extraction is long and offline: the pooler drops idle sessions
                 if only != "derived":
-                    job.step("imd_daily_inserted", store_daily(conn, imd, W["history_start"]))
+                    job.step("imd_daily_added_locally", store_daily(conn, imd, W["daily_store_start"]))
             if only == "reanalysis" or (only is None and not skip_reanalysis):
                 reanalysis(conn, cdf, job, reanalysis_start, reanalysis_end)
             if only in (None, "derived", "imd"):
-                rest = load_daily(conn, W["history_start"])
+                rest = load_daily(conn, W["daily_store_start"])
                 rest = rest[~rest.variable.isin(["rain_mm", "tmax_c", "tmin_c"])] if len(imd) else rest
                 derived(conn, pd.concat([imd.drop(columns=["fetched_at"], errors="ignore"), rest], ignore_index=True),
                         job, recompute_normals=len(imd) > 0)
             if only in (None, "forecast"):
                 forecast(conn, cdf, job)
+            if only != "forecast":
+                push_recent(conn, job)
             if only != "reanalysis":
                 snapshots(conn, job)
         else:                                   # refresh
             forecast(conn, cdf, job)
-            derived(conn, load_daily(conn, W["history_start"]), job, recompute_normals=False)
+            derived(conn, load_daily(conn, W["daily_store_start"]), job, recompute_normals=False)
+            push_recent(conn, job)
             snapshots(conn, job)
         job.done("ok" if not job.details["missing"] else "partial")
     except Exception as e:  # noqa: BLE001
@@ -300,7 +365,8 @@ if __name__ == "__main__":
     ap.add_argument("--skip-reanalysis", action="store_true")
     ap.add_argument("--reanalysis-start", default="2022-11-01")
     ap.add_argument("--reanalysis-end", default="2025-12-31")
+    ap.add_argument("--dry-run", action="store_true", help="print Supabase size estimates, write nothing there")
     a = ap.parse_args()
     t0 = time.time()
-    run(a.task, a.only, a.skip_reanalysis, a.reanalysis_start, a.reanalysis_end)
+    run(a.task, a.only, a.skip_reanalysis, a.reanalysis_start, a.reanalysis_end, a.dry_run)
     log(f"done in {time.time() - t0:.0f}s")

@@ -27,3 +27,4 @@ sqlalchemy>=2.0
 alembic>=1.13
 python-dotenv>=1.0
 imdlib>=0.4
+pyarrow>=15

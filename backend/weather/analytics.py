@@ -72,14 +72,12 @@ def load(conn) -> dict:
             d.index = d.index.tz_convert("Asia/Kolkata").tz_localize(None).normalize()
             daily[sid] = d["depth"].groupby(level=0).mean()
     cells_used = sorted(m[m.station_id.isin(daily)].cell_id.unique())
-    wd = store.read(conn, "SELECT cell_id, date, variable, value, quality FROM weather_daily WHERE cell_id = ANY(%s) "
-                          "AND date >= '2022-01-01'", (cells_used,)) if cells_used else pd.DataFrame(
-        columns=["cell_id", "date", "variable", "value", "quality"])
-    wd["date"] = pd.to_datetime(wd["date"])
+    # daily history is LOCAL (Parquet/DuckDB); Supabase only holds aggregates and the last 90 days
+    wd = store.local_daily(cells_used, start="2022-01-01")[["cell_id", "date", "variable", "value", "quality"]]
     wdup = int(wd.duplicated(["cell_id", "date", "variable"]).sum())
     wd = wd.drop_duplicates(["cell_id", "date", "variable"])
-    sa = store.read(conn, "SELECT cell_id, year, season, variable, stat, value, quality FROM weather_season_agg "
-                          "WHERE cell_id = ANY(%s)", (cells_used,)) if cells_used else pd.DataFrame()
+    sa = store.from_compact(store.read(conn, "SELECT * FROM weather_season_agg WHERE cell_id = ANY(%s)", (cells_used,)),
+                            store.sources_table(conn)) if cells_used else pd.DataFrame()
     nm = store.read(conn, "SELECT cell_id, season, variable, stat, value, n_years, low_confidence FROM climatology_normals "
                           "WHERE cell_id = ANY(%s)", (cells_used,)) if cells_used else pd.DataFrame()
     n_atal = int(((m.dataset == "atal_seasonal")).sum())

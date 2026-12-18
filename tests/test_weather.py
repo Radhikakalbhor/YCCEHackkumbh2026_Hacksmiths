@@ -14,6 +14,12 @@ from backend.weather import store
 FIX = "TEST FIXTURE"
 
 
+@pytest.fixture(autouse=True)
+def _local_weather_dir(tmp_path, monkeypatch):
+    """Local weather history goes to a temp dir in tests (never data/weather_local)."""
+    monkeypatch.setenv("NEERSETU_WEATHER_LOCAL", str(tmp_path / "weather_local"))
+
+
 def _conn():
     c = db.connect()
     db.init_db(c)
@@ -82,18 +88,17 @@ def test_normals_low_confidence_and_baseline_recorded():
     assert r.n_years == 5 and bool(r.low_confidence) and (r.baseline_start, r.baseline_end) == (2016, 2020)
 
 
-def test_weather_daily_is_append_only_and_duplicates_guarded():
+def test_local_history_is_append_only_and_supabase_holds_no_daily_history():
     c = _conn()
     d = _daily("X", "2024-01-01", "2024-01-03", "rain_mm", lambda x: 1.0)
     d["fetched_at"] = "t1"
-    cols = ["cell_id", "date", "variable", "value", "category", "source", "resolution", "fetched_at", "quality"]
-    assert store.copy_insert(c, "weather_daily", d, cols) == 3
+    assert store.local_append("weather_daily", d, ["cell_id", "date", "variable"]) == 3
     d2 = d.copy()
     d2["value"], d2["fetched_at"] = 99.0, "t2"
-    assert store.copy_insert(c, "weather_daily", pd.concat([d2, d2]), cols) == 0   # never overwritten
-    c.commit()
-    v = pd.read_sql_query("SELECT value FROM weather_daily", c)
-    assert (v.value == 1.0).all() and len(v) == 3
+    assert store.local_append("weather_daily", pd.concat([d2, d2]), ["cell_id", "date", "variable"]) == 0  # never overwritten
+    v = store.local_daily(["X"])
+    assert (v.value == 1.0).all() and len(v) == 3 and str(store.local_dir()).endswith("weather_local")
+    assert c.execute("SELECT to_regclass('weather_daily')").fetchone()[0] is None        # no daily history in Supabase
     dup = pd.concat([d, d])
     assert I.season_aggregates(dup.assign(date=pd.to_datetime(dup.date)), [2024], "t").n_days.max() <= 31
 
@@ -249,9 +254,15 @@ def test_api_roles_provenance_and_offline_cache_fallback(monkeypatch):
     cid = "21.00_79.00"
     d = pd.concat([_daily(cid, "2022-12-01", "2024-11-30", "rain_mm", lambda x: 8.0 if x.month in (7, 8) else 0.0),
                    _daily(cid, "2022-12-01", "2024-11-30", "tmax_c", lambda x: 41.0 if x.month == 5 else 30.0)])
-    J.store_daily(c, d, 2015)
+    assert J.store_daily(c, d, 2015) == len(d)                                   # local only
     job = J.Job(c, "test")
     J.derived(c, J.load_daily(c, 2015), job, recompute_normals=True)
+    J.push_recent(c, job)
+    comp = pd.read_sql_query("SELECT * FROM weather_season_agg", c)
+    assert len(comp) == comp[["cell_id", "year", "season"]].drop_duplicates().shape[0] and set(comp.cell_id) == {cid}
+    assert c.execute("SELECT COUNT(*) FROM weather_sources").fetchone()[0] == 2           # provenance text stored once
+    rec = pd.read_sql_query("SELECT * FROM weather_recent", c)
+    assert len(rec) == store.RECENT_DAYS and str(rec.date.max()) == "2024-11-30"
     fc = pd.DataFrame({"cell_id": cid, "issued_at": "2026-01-01T00:00:00+00:00", "date": pd.date_range("2026-01-01", periods=7).date,
                        "kind": "forecast", "variable": "rain_mm", "value": 0.0, "category": "forecast", "source": FIX,
                        "resolution": "daily/model grid", "fetched_at": "2026-01-01T00:00:00+00:00", "quality": "OK"})
@@ -277,8 +288,12 @@ def test_api_roles_provenance_and_offline_cache_fallback(monkeypatch):
             assert f["available"] and f["cached_as_of"].startswith("2026-01-01") and f["stale"] is True
             prov = ("category", "source", "resolution", "fetched_at", "quality")
             assert f["rows"] and all(all(r[k] for k in prov) for r in f["rows"])
-            s = client.get("/weather/series?station_id=V1&variable=rain_mm&limit=100", headers=h("pm")).json()
-            assert len(s["rows"]) == 100 and s["next_offset"] == 100 and all(all(r[k] for k in prov) for r in s["rows"])
+            s = client.get("/weather/series?station_id=V1&variable=rain_mm", headers=h("pm")).json()
+            assert len(s["rows"]) == store.RECENT_DAYS and s["origin"].startswith("supabase weather_recent")
+            assert all(all(r[k] for k in prov) for r in s["rows"])
+            s = client.get("/weather/series?station_id=V1&variable=rain_mm&start=2023-01-01&limit=100", headers=h("pm")).json()
+            assert len(s["rows"]) == 100 and s["next_offset"] == 100 and s["origin"].startswith("local history")
+            assert all(all(r[k] for k in prov) for r in s["rows"])
             a = client.get("/weather/season-agg?station_id=V1&variable=rain_mm&stat=interval_sum", headers=h("pm")).json()
             assert a["rows"] and all(all(r[k] for k in prov) for r in a["rows"])
             assert all(r["normal_low_confidence"] for r in a["rows"])                     # 2 years < 10 -> low confidence

@@ -15,6 +15,15 @@ from backend import config
 PROV = ["category", "source", "resolution", "fetched_at", "quality"]
 
 
+def _json_or_text(s):
+    if not s:
+        return None
+    try:
+        return json.loads(s)
+    except (ValueError, TypeError):
+        return {"note": str(s).strip(" |")}
+
+
 def build(need, claims, _db, _records) -> APIRouter:
     r = APIRouter(prefix="/weather", tags=["weather"])
 
@@ -74,24 +83,41 @@ def build(need, claims, _db, _records) -> APIRouter:
     async def series(variable: str, station_id: str | None = None, cell_id: str | None = None,
                      start: str | None = None, end: str | None = None, limit: int = 1000, offset: int = 0,
                      c: dict = Depends(need("view_map"))):
+        """Daily values. The last 90 days per cell come from Supabase (weather_recent); older history is read from
+        the local Parquet store (DuckDB) when this server has it, else reported as unavailable."""
+        from backend.weather import store
+
         def q(cn):
             cid = _cell_for(cn, station_id, cell_id)
             lim = min(max(limit, 1), 5000)
-            sql = "SELECT date, variable, value, " + ", ".join(PROV) + " FROM weather_daily WHERE cell_id=%s AND variable=%s"
-            p: list = [cid, variable]
-            if start:
-                sql += " AND date >= %s"
-                p.append(start)
-            if end:
-                sql += " AND date <= %s"
-                p.append(end)
-            sql += " ORDER BY date LIMIT %s OFFSET %s"
-            p += [lim + 1, max(offset, 0)]
-            df = pd.read_sql_query(sql, cn, params=tuple(p))
+            lo = cn.execute("SELECT MIN(date) FROM weather_recent WHERE cell_id=?", (cid,)).fetchone()[0]
+            use_recent = start is None or (lo is not None and str(start) >= str(lo))
+            if use_recent:
+                sql = "SELECT * FROM weather_recent WHERE cell_id=%s"
+                p: list = [cid]
+                if start:
+                    sql += " AND date >= %s"
+                    p.append(start)
+                if end:
+                    sql += " AND date <= %s"
+                    p.append(end)
+                rows = pd.read_sql_query(sql + " ORDER BY date", cn, params=tuple(p))
+                df = store.recent_long(rows, store.sources_table(cn))
+                df = df[df.variable == variable] if len(df) else df
+                df = df.iloc[max(offset, 0):max(offset, 0) + lim + 1]
+                origin = "supabase weather_recent (last %d days per cell)" % store.RECENT_DAYS
+            else:
+                df = store.local_daily([cid], start, end, [variable], limit=lim + 1, offset=max(offset, 0))
+                if len(df):
+                    df["date"] = df["date"].dt.strftime("%Y-%m-%d")
+                origin = "local history (Parquet/DuckDB)" if store.local_path("weather_daily").exists() else \
+                    "local history not available on this server"
             more = len(df) > lim
             df = df.iloc[:lim]
+            cols = ["date", "variable", "value"] + PROV
+            df = df[cols] if len(df) else pd.DataFrame(columns=cols)
             return {"cell_id": cid, "variable": variable, "rows": _records(df), "limit": lim, "offset": offset,
-                    "next_offset": offset + lim if more else None,
+                    "next_offset": offset + lim if more else None, "origin": origin,
                     "missing_days": int((df["quality"] == "MISSING").sum()) if len(df) else 0}
         return await _db(q)
 
@@ -99,31 +125,42 @@ def build(need, claims, _db, _records) -> APIRouter:
     async def season_agg(station_id: str | None = None, cell_id: str | None = None, year: int | None = None,
                          season: str | None = None, variable: str | None = None, stat: str | None = None,
                          limit: int = 500, offset: int = 0, c: dict = Depends(need("view_map"))):
+        """Compact per-cell season rows (station reads join through weather_station_cell), returned long with
+        provenance from weather_sources and the 1991-2020 normal."""
+        from backend.weather import store
+
         def q(cn):
             cid = _cell_for(cn, station_id, cell_id)
-            sql = ("SELECT a.year, a.season, a.variable, a.stat, a.value, a.window_start, a.window_end, a.n_days, "
-                   "a.n_expected, a.category, a.source, a.resolution, a.fetched_at, a.quality, n.value AS normal, "
-                   "n.baseline_start, n.baseline_end, n.n_years AS normal_years, n.low_confidence AS normal_low_confidence "
-                   "FROM weather_season_agg a LEFT JOIN climatology_normals n ON n.cell_id=a.cell_id AND "
-                   "n.season=a.season AND n.variable=a.variable AND n.stat=a.stat WHERE a.cell_id=%s")
+            sql = "SELECT * FROM weather_season_agg WHERE cell_id=%s"
             p: list = [cid]
-            for col, v in (("year", year), ("season", season), ("variable", variable), ("stat", stat)):
-                if v is not None:
-                    sql += f" AND a.{col}=%s"
-                    p.append(v)
+            if year is not None:
+                sql += " AND year=%s"
+                p.append(year)
+            if season is not None:
+                sql += " AND season=%s"
+                p.append(season)
+            rows = pd.read_sql_query(sql + " ORDER BY year DESC, season", cn, params=tuple(p))
+            df = store.from_compact(rows, store.sources_table(cn))
+            if variable is not None:
+                df = df[df.variable == variable]
+            if stat is not None:
+                df = df[df.stat == stat]
+            nm = pd.read_sql_query("SELECT season, variable, stat, value AS normal, baseline_start, baseline_end, "
+                                   "n_years AS normal_years, low_confidence AS normal_low_confidence "
+                                   "FROM climatology_normals WHERE cell_id=%s", cn, params=(cid,))
+            df = df.merge(nm, on=["season", "variable", "stat"], how="left") if len(df) else df
             lim = min(max(limit, 1), 2000)
-            sql += " ORDER BY a.year DESC, a.season, a.variable, a.stat LIMIT %s OFFSET %s"
-            p += [lim, max(offset, 0)]
-            df = pd.read_sql_query(sql, cn, params=tuple(p))
+            df = df.sort_values(["year", "season", "variable", "stat"], ascending=[False, True, True, True]) \
+                .iloc[max(offset, 0):max(offset, 0) + lim] if len(df) else df
             if len(df):
                 ok = df.normal.notna() & (df.normal != 0) & df.value.notna()
                 df["anomaly_pct"] = None
                 df.loc[ok, "anomaly_pct"] = (100 * (df.loc[ok, "value"] / df.loc[ok, "normal"] - 1)).round(1)
+                df = df.drop(columns=["cell_id"])
             return {"cell_id": cid, "rows": _records(df), "limit": lim, "offset": offset,
                     "note": "window_* = nominal survey window; interval_* = weather between two surveys (pre: Dec-May,"
                             " post: Jun-Nov). Rainfall is not recharge; anomalies are proxy indicators."}
         return await _db(q)
-
     @r.get("/provenance")
     async def provenance(c: dict = Depends(need("view_map"))):
         def q(cn):
@@ -132,9 +169,11 @@ def build(need, claims, _db, _records) -> APIRouter:
                                     "GROUP BY 1, 2 ORDER BY 1, 2", cn)
             jobs = pd.read_sql_query("SELECT job, started_at, finished_at, status, details FROM weather_jobs "
                                      "ORDER BY id DESC LIMIT 5", cn)
-            jobs["details"] = jobs["details"].map(lambda s: json.loads(s) if s else None)
+            jobs["details"] = jobs["details"].map(_json_or_text)
             from backend.weather.indicators import DEFINITIONS
-            return {"sources": (meta or {}).get("payload", {}).get("sources", []),
+            from backend.weather import store
+            reg = store.sources_table(cn)
+            return {"sources": (meta or {}).get("payload", {}).get("sources", []), "source_registry": _records(reg),
                     "normals": (meta or {}).get("payload", {}).get("normals", []),
                     "coverage": _records(cov), "recent_jobs": _records(jobs), "definitions": DEFINITIONS,
                     "thresholds": {k: config.WEATHER[k] for k in ("dry_day_mm", "heat_day_c", "deficit_pct",

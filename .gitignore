@@ -19,3 +19,4 @@ data/policy_docs/*.pdf
 !.env.example
 datasets/
 data/weather_cache/
+data/weather_local/

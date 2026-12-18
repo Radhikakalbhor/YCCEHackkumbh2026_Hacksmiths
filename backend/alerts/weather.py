@@ -148,7 +148,7 @@ def run(conn, commit: bool = True) -> dict:
     from backend.weather import analytics as WA
     L = WA.load(conn)
     eng = AlertEngine(conn)
-    src = conn.execute("SELECT variable, MIN(source) FROM weather_daily GROUP BY 1").fetchall()
+    src = conn.execute("SELECT variable, MIN(source) FROM weather_sources GROUP BY 1").fetchall()
     sources = {r[0]: r[1] for r in src}
     all_ev, sup_total = [], {}
     for sid, depth in L["daily"].items():

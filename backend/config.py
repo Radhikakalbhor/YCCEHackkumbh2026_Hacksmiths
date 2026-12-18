@@ -71,6 +71,7 @@ WEATHER = {
     "cell_deg": 0.25,                      # station -> grid cell snapping
     "cycle": ["pre", "post"],              # seasons whose inter-survey intervals drive level change
     "history_start": int(os.environ.get("NEERSETU_WEATHER_START", 2015)),   # covers Atal 2015-2022 + Vidarbha
+    "daily_store_start": int(os.environ.get("NEERSETU_WEATHER_DAILY_START", 2021)),  # daily rows kept in DB from here
     "normals_baseline": (1991, 2020),      # WMO standard period, from IMD gridded data
     "normals_min_years": 10,               # fewer years -> low_confidence
     "dry_day_mm": 2.5,                     # rain < this = dry day (IMD rainy-day threshold)
@@ -81,6 +82,8 @@ WEATHER = {
     "stale_days": 10,                      # observed weather older than this -> weather alerts suppressed
     "forecast_stale_hours": 36,
     "min_n_corr": 5,                       # correlations with n < this are reported as insufficient
+    "local_dir": str(ROOT / "data" / "weather_local"),   # full daily history + forecast archive (Parquet/DuckDB)
+    "supabase_cap_mb": float(os.environ.get("NEERSETU_WEATHER_CAP_MB", 20)),  # hard cap for ALL weather tables
     "forecast_features_on": [],           # horizons where weather features beat groundwater-only (set from eval)
     "archive_pause_s": 65.0,               # 1 cell/request ~83 weighted calls -> stay < 5,000/h
 }
