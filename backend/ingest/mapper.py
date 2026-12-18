@@ -393,9 +393,9 @@ def normalize_seasonal(df: pd.DataFrame, sch: dict, default_station: str = "data
     if sch["key"]:
         sid = df[sch["key"]].astype(str).str.strip()
         if sch["key_kind"] == "row_key":
-            sid = default_station + "#" + sid
+            sid = default_station + "-r" + sid
             rep.notes.append(f"no station code: wells keyed by '{sch['key']}' (row index of the source table), "
-                             f"ids '{default_station}#<{sch['key']}>'")
+                             f"ids '{default_station}-r<{sch['key']}>'")
         rep.station_id_source = f"{sch['key']} ({sch['key_kind']})"
     else:
         sid = pd.Series(default_station, index=df.index)

@@ -25,6 +25,43 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
 - **Stage of extraction is a proxy** (rolling 12-month decline/recharge ratio), not the GEC assessment. It is
   labelled as a proxy in the API, the UI and the PDF briefs.
 
+## Seasonal survey data (`data/raw/cleaned-atal-levels.csv`)
+- **Seasonal resolution only.** The file has `year`, `season` (pre/post), `depth_m` and `status`, with no dates.
+  Each reading is stored with a *nominal* CGWB season window (`config.SEASONS`: pre-monsoon Apr–May,
+  post-monsoon Oct–Nov). These windows are not survey dates, and nothing is interpolated to daily or 6-hourly
+  values. Charts use the survey year on the x-axis.
+- **No station metadata.** There is no station code, block, district, latitude or longitude in this file or
+  anywhere else in `data/`. Wells are keyed by `source_row`, the row index of the source table, as
+  `cleaned-atal-levels-r<source_row>`. Each `source_row` has exactly 8 years × 2 seasons. 136 row numbers
+  (1–5488) are absent.
+  - All 5,352 wells therefore have no coordinates. The map shows a "no coordinates" notice and a station table;
+    no markers are placed.
+  - District, block and state breakdowns, and the RAG district context, are unavailable.
+  - To fix: supply a station metadata file (`source_row`, lat, lon, block, district) to join.
+- **The 6-hourly QC discriminator is not applied** to seasonal data. Cadence, gap, flatline and rate rules are
+  meaningless at two readings a year, and the model was trained on 6-hourly features. Seasonal QC uses causal
+  rules and statistics instead:
+  - survey status mapped to a quality flag;
+  - depth range 0–300 m;
+  - robust z against the station's prior same-season values;
+  - year-over-year jump.
+
+  On this file it flags 2,517 outliers and 465 seasonal jumps among 54,467 measured readings. The thresholds are
+  heuristics with no ground truth to validate them.
+- **Status values** map to quality flags (`config.STATUS_FLAGS`): MISSING, DRY, CENSORED_DEEP (exceeds well
+  depth), NEGATIVE and WELL_UNUSABLE. None are used for analytics, forecasts or alerts, but dry and
+  beyond-depth surveys count toward the risk reasons.
+- **Recharge is a lower bound.** The water-table fluctuation (WTF) method uses only the pre→post-monsoon rise
+  (recession is unobservable from two readings a year), and Sy is the unverified `unknown` aquifer default.
+- **Risk classes are heuristic.** They come from significant Theil–Sen decline rates of 0.1, 0.2 and 0.4 m/yr
+  (≈ CGWB decadal bins of 1, 2 and 4 m per decade) plus extra points. 1,978 wells are "Insufficient data"
+  (< 4 usable years in every season).
+- **Seasonal forecasts** are pooled across wells (5,352 wells, ≤ 16 periods each).
+  - Holdout (2021–22, embargoed): next season, random forest RMSE 8.74 m vs persistence 9.76 m (skill 0.10).
+    Next year, no model beats persistence (RMSE 8.13 m), so persistence is served.
+  - Intervals are pooled split-conformal, so they are wide for shallow wells and narrow for deep, volatile ones.
+  - Wells with < 5 usable years are marked low-confidence.
+
 ## Integrations
 - **Bhashini untested against the live API** (no credentials on this machine). The client follows the ULCA
   pipeline API, with a 3 s timeout. Marathi and Hindi alert templates work offline; free text falls back to English
