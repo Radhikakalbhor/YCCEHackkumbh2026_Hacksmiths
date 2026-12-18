@@ -1,0 +1,58 @@
+import React, { useEffect, useState } from 'react'
+import { api } from '../api.js'
+import { Recommendations } from '../components/Panels.jsx'
+
+// Mobile PWA: assigned tickets + GPS-tagged report submission. Reports queue offline and sync when back online.
+const QUEUE = 'ns_report_queue'
+
+export default function FieldOfficer() {
+  const [tickets, setTickets] = useState([]), [msg, setMsg] = useState(''), [k, setK] = useState(0)
+  const [queued, setQueued] = useState(JSON.parse(localStorage.getItem(QUEUE) || '[]'))
+  useEffect(() => { api('/tickets').then(setTickets).catch((e) => setMsg(String(e))) }, [k])
+  useEffect(() => {
+    const flush = async () => {
+      const q = JSON.parse(localStorage.getItem(QUEUE) || '[]'), left = []
+      for (const r of q) { try { await api(`/tickets/${r.tid}/report`, { method: 'POST', body: r.body }) } catch { left.push(r) } }
+      localStorage.setItem(QUEUE, JSON.stringify(left)); setQueued(left); if (left.length < q.length) setK((x) => x + 1)
+    }
+    window.addEventListener('online', flush); flush()
+    return () => window.removeEventListener('online', flush)
+  }, [])
+  const open = tickets.filter((t) => t.state === 'FIELD_IMPLEMENTATION')
+  return (
+    <div className="officer">
+      <div className="card"><h2>My assigned tickets</h2>{msg && <p className="err">{msg}</p>}
+        {queued.length > 0 && <p className="notice">{queued.length} report(s) queued offline — will sync automatically.</p>}
+        {open.length === 0 && <p className="muted">No open assignments.</p>}
+        {open.map((t) => <TicketCard key={t.id} t={t} onDone={(m) => { setMsg(m); setK(k + 1) }} onQueue={(r) => { const q = [...queued, r]; localStorage.setItem(QUEUE, JSON.stringify(q)); setQueued(q) }} />)}
+      </div>
+      <div className="card"><h2>Completed</h2>
+        {tickets.filter((t) => t.state !== 'FIELD_IMPLEMENTATION').map((t) => <div key={t.id} className="muted">#{t.id} {t.station_id} — {t.state}</div>)}
+      </div>
+    </div>
+  )
+}
+
+function TicketCard({ t, onDone, onQueue }) {
+  const [pos, setPos] = useState(null), [notes, setNotes] = useState(''), [err, setErr] = useState('')
+  const locate = () => {
+    if (!navigator.geolocation) return setErr('GPS not available on this device')
+    navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
+      (e) => setErr(e.message), { enableHighAccuracy: true, timeout: 15000 })
+  }
+  const submit = async () => {
+    const body = { lat: pos.lat, lon: pos.lon, ts: new Date().toISOString(), notes }
+    try { await api(`/tickets/${t.id}/report`, { method: 'POST', body }); onDone(`ticket ${t.id} reported`) }
+    catch (e) { if (!navigator.onLine) { onQueue({ tid: t.id, body }); onDone('offline: report queued') } else setErr(String(e)) }
+  }
+  return (
+    <div style={{ borderTop: '1px solid #eee', padding: '8px 0' }}>
+      <b>#{t.id} · {t.station_id}</b> <span className="muted">{t.alert_type} / {t.severity}</span>
+      <div className="muted">Intervention: {t.notes?.implementation?.intervention}</div>
+      <Recommendations ticket={t} />
+      <button onClick={locate}>📍 Get GPS</button> {pos && <span className="muted">{pos.lat.toFixed(5)}, {pos.lon.toFixed(5)} (±{Math.round(pos.acc)} m)</span>}
+      <p><textarea rows={3} style={{ width: '100%' }} placeholder="What was done on site" value={notes} onChange={(e) => setNotes(e.target.value)} /></p>
+      <button className="primary" disabled={!pos || !notes} onClick={submit}>Submit geo-tagged report</button> {err && <span className="err">{err}</span>}
+    </div>
+  )
+}
