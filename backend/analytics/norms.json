@@ -1,0 +1,34 @@
+{
+  "_comment": "TODO: verify every value below against GEC-2015 (Report of the Ground Water Resource Estimation Committee, 2015) and CGWB documents before citing. Values are placeholders taken as commonly quoted mid-range norms and MUST be checked (ARCHITECTURE.md section 10).",
+  "_verified": false,
+  "specific_yield": {
+    "_unit": "fraction",
+    "deccan_basalt_weathered": {"min": 0.01, "default": 0.02, "max": 0.03},
+    "deccan_basalt_vesicular_fractured": {"min": 0.01, "default": 0.02, "max": 0.03},
+    "deccan_basalt_massive": {"min": 0.002, "default": 0.005, "max": 0.01},
+    "granite_weathered": {"min": 0.01, "default": 0.015, "max": 0.03},
+    "alluvium_sandy": {"min": 0.10, "default": 0.16, "max": 0.20},
+    "alluvium_silty": {"min": 0.08, "default": 0.12, "max": 0.16},
+    "sandstone": {"min": 0.01, "default": 0.03, "max": 0.05},
+    "limestone": {"min": 0.01, "default": 0.02, "max": 0.03},
+    "unknown": {"min": 0.01, "default": 0.02, "max": 0.16}
+  },
+  "rainfall_infiltration_factor": {
+    "_unit": "fraction of monsoon rainfall",
+    "deccan_basalt_weathered": 0.13,
+    "deccan_basalt_vesicular_fractured": 0.12,
+    "deccan_basalt_massive": 0.06,
+    "granite_weathered": 0.11,
+    "alluvium_sandy": 0.22,
+    "alluvium_silty": 0.20,
+    "sandstone": 0.12,
+    "limestone": 0.06,
+    "unknown": 0.10
+  },
+  "stage_of_extraction_categories": {
+    "_source": "CGWB: Safe <70, Semi-critical 70-90, Critical 90-100, Over-exploited >100 (percent)",
+    "safe_max": 70, "semi_critical_max": 90, "critical_max": 100
+  },
+  "monsoon_months": [6, 7, 8, 9, 10],
+  "rainfall_threshold_mm_for_monsoon_rise": 0
+}
