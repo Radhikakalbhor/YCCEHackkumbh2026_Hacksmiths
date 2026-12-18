@@ -81,5 +81,6 @@ WEATHER = {
     "stale_days": 10,                      # observed weather older than this -> weather alerts suppressed
     "forecast_stale_hours": 36,
     "min_n_corr": 5,                       # correlations with n < this are reported as insufficient
+    "forecast_features_on": [],           # horizons where weather features beat groundwater-only (set from eval)
     "archive_pause_s": 65.0,               # 1 cell/request ~83 weighted calls -> stay < 5,000/h
 }

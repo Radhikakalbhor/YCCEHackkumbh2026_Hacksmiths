@@ -26,11 +26,17 @@ SEED = 42
 FEATURES = ["last", "age", "lag0", "lag1", "lag2", "lag3", "ss1", "ss2", "ss_mean", "st_mean", "ss_slope",
             "n_hist", "season_code", "h"]
 MODELS = ["persistence", "seasonal_naive", "climatology", "xgboost", "random_forest"]
+# Optional weather features (only values observable at the forecast origin; the target period enters only through
+# its climatological normal, never its actual weather). Off unless config.WEATHER["forecast_features_on"] lists the
+# horizon AND weather arrays are supplied.
+WEATHER_FEATURES = ["w_rain_origin", "w_rain_anom_origin", "w_tmax_origin", "w_clim_rain_target"]
 
 
 # ---------------------------------------------------------------- panel
-def panel(clean: pd.DataFrame) -> dict:
-    """usable readings → dense array A[station, t] (NaN where missing/flagged) + index metadata."""
+def panel(clean: pd.DataFrame, weather: pd.DataFrame | None = None) -> dict:
+    """usable readings → dense array A[station, t] (NaN where missing/flagged) + index metadata.
+    weather (optional): station_id, year, season, rain_mm, rain_anom_pct, tmax_c, rain_normal_mm — interval weather
+    preceding each survey period; becomes arrays W[name][station, t] and the per-season rain normal."""
     u = clean[clean["usable"].astype(bool)].copy()
     present = [s for s in sorted(config.SEASONS, key=lambda k: config.SEASONS[k]["order"])
                if s in set(clean["season"])]
@@ -46,15 +52,46 @@ def panel(clean: pd.DataFrame) -> dict:
         A[u["station_id"].astype(str).map(pos).to_numpy(), ti.to_numpy()] = u["value_clean_m"].astype(float).to_numpy()
     # the last period that has any reading at all (usable or not) is the data's "now"
     ti_all = (clean["year"].astype(int) - y0) * P + clean["season"].map(rank)
-    return {"A": A, "sids": sids, "seasons": present, "P": P, "year0": y0, "t_last": int(ti_all.max())}
+    out = {"A": A, "sids": sids, "seasons": present, "P": P, "year0": y0, "t_last": int(ti_all.max())}
+    if weather is not None and len(weather):
+        w = weather[weather["station_id"].astype(str).isin(pos) & weather["season"].isin(rank)]
+        w = w.drop_duplicates(["station_id", "year", "season"])
+        Tw = T + 2 * P                                         # room for forecast targets beyond the data
+        si = w["station_id"].astype(str).map(pos).to_numpy()
+        ti = ((w["year"].astype(int) - y0) * P + w["season"].map(rank)).to_numpy()
+        keep = (ti >= 0) & (ti < Tw)
+        Wd = {}
+        for name in ("rain_mm", "rain_anom_pct", "tmax_c", "rain_normal_mm"):
+            arr = np.full((len(sids), Tw), np.nan)
+            if name in w:
+                arr[si[keep], ti[keep]] = pd.to_numeric(w[name], errors="coerce").to_numpy(float)[keep]
+            Wd[name] = arr
+        out["W"] = Wd
+    return out
 
 
 def period_of(pn: dict, t: int) -> tuple[int, str]:
     return pn["year0"] + t // pn["P"], pn["seasons"][t % pn["P"]]
 
 
-def features_at(A: np.ndarray, t: int, h: int, P: int) -> np.ndarray:
-    """Feature matrix (stations × FEATURES) for target period t using only columns ≤ t − h."""
+def features_at(A: np.ndarray, t: int, h: int, P: int, W: dict | None = None) -> np.ndarray:
+    """Feature matrix (stations × FEATURES [+ WEATHER_FEATURES]) for target period t using only columns ≤ t − h.
+    Weather: observed interval weather at the ORIGIN period o and the climatological normal of the target period."""
+    f = _features_gw(A, t, h, P)
+    if W is None:
+        return f
+    o = t - h
+    wf = np.full((A.shape[0], len(WEATHER_FEATURES)), np.nan)
+    if o >= 0:
+        wf[:, 0] = W["rain_mm"][:, o]
+        wf[:, 1] = W["rain_anom_pct"][:, o]
+        wf[:, 2] = W["tmax_c"][:, o]
+    if t < W["rain_normal_mm"].shape[1]:
+        wf[:, 3] = W["rain_normal_mm"][:, t]                  # normal (1991-2020 climatology), not actual weather
+    return np.c_[f, wf]
+
+
+def _features_gw(A: np.ndarray, t: int, h: int, P: int) -> np.ndarray:
     o = t - h
     H = A[:, :o + 1] if o >= 0 else A[:, :0]
     n, m = A.shape[0], H.shape[1]
@@ -96,16 +133,17 @@ def features_at(A: np.ndarray, t: int, h: int, P: int) -> np.ndarray:
     return f
 
 
-def dataset(A: np.ndarray, targets: list[int], h: int, P: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def dataset(A: np.ndarray, targets: list[int], h: int, P: int, W: dict | None = None
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     X, y, rows = [], [], []
     for t in targets:
         if t - h < 0 or t >= A.shape[1]:
             continue
-        f = features_at(A, t, h, P)
+        f = features_at(A, t, h, P, W)
         ok = np.isfinite(A[:, t]) & np.isfinite(f[:, 0])
         X.append(f[ok]), y.append(A[ok, t]), rows.append(np.c_[np.flatnonzero(ok), np.full(ok.sum(), t)])
     if not X:
-        return np.empty((0, len(FEATURES))), np.empty(0), np.empty((0, 2), int)
+        return np.empty((0, len(FEATURES) + (len(WEATHER_FEATURES) if W is not None else 0))), np.empty(0), np.empty((0, 2), int)
     return np.vstack(X), np.concatenate(y), np.vstack(rows).astype(int)
 
 
@@ -156,18 +194,20 @@ def split(t_last: int, P: int, h: int, test_years: int = 2) -> dict:
             "fit_for_cal": list(range(0, cal[0] - h + 1))}
 
 
-def evaluate(pn: dict, h: int) -> dict:
+def evaluate(pn: dict, h: int, use_weather: bool = False, test_years: int = 2) -> dict:
     A, P = pn["A"], pn["P"]
-    sp = split(pn["t_last"], P, h)
-    Xtr, ytr, _ = dataset(A, sp["train"], h, P)
-    Xte, yte, rte = dataset(A, sp["test"], h, P)
-    Xfc, yfc, _ = dataset(A, sp["fit_for_cal"], h, P)
-    Xc, yc, _ = dataset(A, sp["cal"], h, P)
+    Wd = pn.get("W") if use_weather else None
+    sp = split(pn["t_last"], P, h, test_years)
+    Xtr, ytr, _ = dataset(A, sp["train"], h, P, Wd)
+    Xte, yte, rte = dataset(A, sp["test"], h, P, Wd)
+    Xfc, yfc, _ = dataset(A, sp["fit_for_cal"], h, P, Wd)
+    Xc, yc, _ = dataset(A, sp["cal"], h, P, Wd)
     out = {"split": {"train_targets_t<=": sp["train"][-1] if sp["train"] else None,
                      "test_targets_t": [sp["test"][0], sp["test"][-1]], "embargo_periods": h,
                      "test_periods": [period_of(pn, t) for t in sp["test"]]},
            "n_train": int(len(ytr)), "n_test": int(len(yte)), "n_cal": int(len(yc)),
-           "n_stations_test": int(len(np.unique(rte[:, 0]))) if len(rte) else 0, "models": {}}
+           "n_stations_test": int(len(np.unique(rte[:, 0]))) if len(rte) else 0, "models": {},
+           "weather_features": bool(Wd is not None)}
     if len(ytr) < 50 or len(yte) == 0:
         out["note"] = "too few samples for a holdout evaluation"
         return out
@@ -188,11 +228,13 @@ def evaluate(pn: dict, h: int) -> dict:
     return out
 
 
-def forecast_all(clean: pd.DataFrame, usable_years: dict[str, int] | None = None) -> tuple[dict, dict]:
+def forecast_all(clean: pd.DataFrame, usable_years: dict[str, int] | None = None,
+                 weather: pd.DataFrame | None = None) -> tuple[dict, dict]:
     """Evaluate on a temporal holdout, then refit the best model per horizon on everything up to the last period
     and forecast the next season / next year for every station. Returns (per-station forecasts, report)."""
-    pn = panel(clean)
+    pn = panel(clean, weather)
     P, t_last, A = pn["P"], pn["t_last"], pn["A"]
+    on = set(config.WEATHER.get("forecast_features_on", [])) if "W" in pn else set()
     horizons = {"next_season": 1, "next_year": P}
     report = {"seed": SEED, "periods_per_year": P, "seasons": pn["seasons"], "stations": len(pn["sids"]),
               "last_period": period_of(pn, t_last), "horizons": {}}
@@ -200,10 +242,11 @@ def forecast_all(clean: pd.DataFrame, usable_years: dict[str, int] | None = None
         usable_years = {s: int(np.isfinite(A[i]).sum()) // max(P, 1) for i, s in enumerate(pn["sids"])}
     out: dict[str, dict] = {s: {} for s in pn["sids"]}
     for hname, h in horizons.items():
-        ev = evaluate(pn, h)
+        Wd = pn["W"] if hname in on else None
+        ev = evaluate(pn, h, use_weather=Wd is not None)
         report["horizons"][hname] = ev
         best = ev.get("best", "persistence")
-        Xall, yall, _ = dataset(A, list(range(0, t_last + 1)), h, P)
+        Xall, yall, _ = dataset(A, list(range(0, t_last + 1)), h, P, Wd)
         model = fit(best, Xall, yall) if len(yall) >= 50 else "persistence"
         bm = ev.get("models", {}).get(best, {})
         q = bm.get("conformal_q90_m") or bm.get("q90_abs_err_test_m")
@@ -211,7 +254,7 @@ def forecast_all(clean: pd.DataFrame, usable_years: dict[str, int] | None = None
         yr, sea = period_of(pn, t_tgt)
         from backend.ingest.mapper import season_period
         p_start, p_end = season_period(yr, sea)
-        Xf = features_at(np.c_[A, np.full((A.shape[0], h), np.nan)], t_tgt, h, P)
+        Xf = features_at(np.c_[A, np.full((A.shape[0], h), np.nan)], t_tgt, h, P, Wd)
         ok = np.isfinite(Xf[:, 0])
         yhat = np.full(A.shape[0], np.nan)
         if ok.any():
