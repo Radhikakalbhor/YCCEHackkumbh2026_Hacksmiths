@@ -12,3 +12,5 @@ models/*
 !models/.gitkeep
 *.db
 *.duckdb
+data/policy_docs/*.pdf
+!data/policy_docs/SOURCES.md
