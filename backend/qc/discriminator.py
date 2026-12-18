@@ -88,6 +88,22 @@ class Discriminator:
         forbid(obs & ((rate > 1) | hard), "NORMAL", "L1 physical rule violated")
         force(obs & (flat >= 1.0) & (X["log_var_ratio"].fillna(0).to_numpy() < -1), "SENSOR_FLATLINE",
               "zero variance for >= 1 day")
+        # step offset: an abrupt jump that is still held, not reproduced by neighbors -> sensor offset
+        hold = X["jump_hold"].to_numpy()
+        since = X["since_jump_days"].to_numpy()
+        nb_off = np.where(np.nan_to_num(since) <= 7, X["nb_offset7"].to_numpy(), X["nb_offset30"].to_numpy())
+        jsz = X["jump_size_m"].to_numpy()
+        held = np.isfinite(hold) & (hold >= 0.6) & (hold <= 1.5) & (np.abs(np.nan_to_num(jsz)) >= 0.25)
+        # the station's offset from its neighbors ≈ the jump itself: neighbors did not move with it
+        rel = X["rel_level_dev"].to_numpy()
+        # level relative to neighbors is displaced in the jump's direction by >= half the jump, and the jump
+        # moved the station AWAY from its long-run neighbor relationship (a recovery moves it back)
+        j_ = np.nan_to_num(jsz)
+        rj, ra = X["rel_jump"].to_numpy(), X["rel_away"].to_numpy()
+        uncorroborated = (X["has_nb"].to_numpy() > 0) & np.isfinite(rj) & np.isfinite(ra) & \
+            (np.nan_to_num(rj) * np.sign(j_) >= 0.5 * np.abs(j_)) & (np.nan_to_num(ra) >= 0.5 * np.abs(j_))
+        step = obs & held & uncorroborated & np.isin(P.argmax(1), [C["NORMAL"], C["TRUE_DEPLETION"]])
+        force(step, "SENSOR_DRIFT", "abrupt level shift held without neighbor corroboration (step offset)")
         if confirmed:
             slope = X["p_slope_plaus"].to_numpy()
             revert = X["p_revert"].to_numpy()

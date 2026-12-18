@@ -17,10 +17,12 @@ from backend.qc.stats import EPS_M
 
 CAUSAL = ["dz", "hampel_z", "stl_z", "iforest_score", "log_var_ratio", "flat_days", "gap_days", "rate_ratio",
           "l1_range", "l1_unit_jump", "cusum_pos", "cusum_neg", "ph_up", "ph_down", "slope7", "slope7_z",
-          "slope_plaus", "health", "ac1", "rain_anom", "has_rain", "observed", "dev"]
+          "slope_plaus", "health", "ac1", "rain_anom", "has_rain", "observed", "dev", "dev_long",
+          "jump_hold", "since_jump_days", "jump_size_m"]
 POST = ["p_dev", "p_persist", "p_revert", "p_slope", "p_slope_plaus", "p_sign_cons", "p_dz_absmax", "p_flat_days",
         "p_gap_any", "p_cusum", "p_log_var", "p_ac1", "p_stl_absmax", "p_rate_ratio_max"]
-NEIGHBOR = ["has_nb", "nb_count", "nb_slope7_med", "nb_slope7_z_med", "nb_slope_diff", "nb_corr", "nb_dev_med"]
+NEIGHBOR = ["has_nb", "nb_count", "nb_slope7_med", "nb_slope7_z_med", "nb_slope_diff", "nb_corr", "nb_dev_med",
+            "nb_offset7", "nb_offset30", "nb_dev_long_med", "dev_long_vs_nb", "rel_level_dev", "rel_jump", "rel_away"]
 PROV_FEATURES = CAUSAL + NEIGHBOR
 CONF_FEATURES = CAUSAL + POST + NEIGHBOR
 
@@ -44,8 +46,43 @@ def base_series(res: LayerResult) -> pd.DataFrame:
     s_mad = (slope7 - s_med).abs().rolling(90 * pd_, min_periods=w7).median().shift(w7)
     slope7_z = (slope7 - s_med) / (1.4826 * s_mad).clip(lower=0.002)
     dy = l2["dy"]
+    # long-memory deviation: level vs a reference window that ended a month ago (steps / drifts stay visible)
+    ref_long = y.rolling(wl, min_periods=5).median().shift(wl)
+    dev_long = (y - ref_long) / scale
+    hold, since, jsize = _jump_memory(y.to_numpy(), dy.to_numpy(), scale.to_numpy(), pd_)
+    chg7 = yf - yf.shift(w7)
+    chg30 = yf - yf.shift(30 * pd_)
     return pd.DataFrame({"y": y, "lmed": lmed, "scale": scale, "slope7": slope7, "slope7_z": slope7_z,
-                         "dev": (y - lmed) / scale, "dy": dy})
+                         "chg7": chg7, "chg30": chg30,
+                         "dev": (y - lmed) / scale, "dy": dy, "dev_long": dev_long,
+                         "jump_hold": hold, "since_jump_days": since, "jump_size_m": jsize})
+
+
+def _jump_memory(y: np.ndarray, dy: np.ndarray, scale: np.ndarray, per_day: int,
+                 thr: float = 6.0, horizon_days: float = 60.0, min_jump_m: float = 0.1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Causal memory of the last abrupt jump: fraction of it still held now (≈1 step, ≈0 reverted spike)
+    and days since it happened. NaN when there was no jump within the horizon."""
+    n = len(y)
+    hold = np.full(n, np.nan)
+    since = np.full(n, np.nan)
+    jsize = np.full(n, np.nan)
+    j_idx, pre, size = -1, np.nan, np.nan
+    last_valid = np.nan
+    for i in range(n):
+        active = j_idx >= 0 and (i - j_idx) <= horizon_days * per_day
+        if np.isfinite(dy[i]) and np.isfinite(scale[i]) and abs(dy[i]) > max(thr * scale[i], min_jump_m) \
+                and (not active or abs(dy[i]) >= 0.5 * abs(size)):      # small jumps don't erase a big one
+            if active and np.sign(dy[i]) != np.sign(size) and abs(dy[i] + size) < 0.5 * abs(size):
+                j_idx, pre, size = -1, np.nan, np.nan                     # jump cancels the last one: recovery
+            else:
+                j_idx, pre, size = i, last_valid, dy[i]
+        if np.isfinite(y[i]):
+            last_valid = y[i]
+        if j_idx >= 0 and (i - j_idx) <= horizon_days * per_day and np.isfinite(pre) and np.isfinite(last_valid):
+            hold[i] = np.clip((last_valid - pre) / size, -2, 2)
+            since[i] = (i - j_idx) / per_day
+            jsize[i] = size
+    return hold, since, jsize
 
 
 def causal_features(res: LayerResult, b: pd.DataFrame) -> pd.DataFrame:
@@ -81,6 +118,10 @@ def causal_features(res: LayerResult, b: pd.DataFrame) -> pd.DataFrame:
         f["has_rain"] = 0.0
     f["observed"] = g["observed"].astype(float)
     f["dev"] = b["dev"].clip(-100, 100)
+    f["dev_long"] = b["dev_long"].clip(-200, 200)
+    f["jump_hold"] = b["jump_hold"]
+    f["since_jump_days"] = b["since_jump_days"]
+    f["jump_size_m"] = b["jump_size_m"].clip(-20, 20)
     return f
 
 
@@ -145,14 +186,15 @@ def neighbor_features(res: LayerResult, b: pd.DataFrame, nbrs: list[tuple[LayerR
     ws = max(8, 2 * pd_)
     left = pd.DataFrame({"ts": res.grid["ts"]}).reset_index()
     tol = pd.Timedelta(seconds=res.cadence_s / 2)
-    s7, s7z, dyn, devn = [], [], [], []
+    cols = {"s7": "slope7", "s7z": "slope7_z", "dy": "dy", "dev": "dev", "dl": "dev_long", "c7": "chg7", "c30": "chg30", "y": "y"}
+    acc: dict[str, list[pd.Series]] = {k: [] for k in cols}
     for nres, nb in nbrs:
-        right = pd.DataFrame({"ts": nres.grid["ts"], "s7": nb["slope7"].to_numpy(), "s7z": nb["slope7_z"].to_numpy(),
-                              "dy": nb["dy"].to_numpy(), "dev": nb["dev"].to_numpy()})
+        right = pd.DataFrame({"ts": nres.grid["ts"], **{k: nb[v].to_numpy() for k, v in cols.items()}})
         m = pd.merge_asof(left.sort_values("ts"), right.sort_values("ts"), on="ts", direction="backward",
                           tolerance=tol).set_index("index").reindex(idx)
-        s7.append(m["s7"]), s7z.append(m["s7z"]), dyn.append(m["dy"]), devn.append(m["dev"])
-    S7, S7Z, DY, DEV = (pd.concat(x, axis=1) for x in (s7, s7z, dyn, devn))
+        for k in cols:
+            acc[k].append(m[k])
+    S7, S7Z, DY, DEV, DL, C7, C30, NY = (pd.concat(acc[k], axis=1) for k in cols)
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -167,6 +209,27 @@ def neighbor_features(res: LayerResult, b: pd.DataFrame, nbrs: list[tuple[LayerR
         out["nb_slope_diff"] = (b["slope7"] - nb_s7).clip(-5, 5)
         out["nb_corr"] = b["dy"].rolling(4 * ws, min_periods=8).corr(nb_dy)
         out["nb_dev_med"] = DEV.median(axis=1).clip(-100, 100)
+        nb_dl = DL.median(axis=1)
+        out["nb_dev_long_med"] = nb_dl.clip(-200, 200)
+        out["dev_long_vs_nb"] = (b["dev_long"] - nb_dl).clip(-200, 200)   # uncorroborated level shift
+        out["nb_offset7"] = (b["chg7"] - C7.median(axis=1)).clip(-20, 20)  # own change minus neighbors' (m)
+        out["nb_offset30"] = (b["chg30"] - C30.median(axis=1)).clip(-20, 20)
+        # level relative to neighbors vs its own ~4-month median: a step moves away, a recovery moves back
+        rel = (b["y"] - NY.ffill().median(axis=1)).ffill()     # ffill: neighbor gaps don't jump the median
+        rel_ref = rel.rolling(240 * pd_, min_periods=10 * pd_).median().shift(1)
+        out["rel_level_dev"] = (rel - rel_ref).clip(-20, 20)
+        # neighbor-relative level just before the last jump (robust median), and the long-run reference then
+        rel_pre_med = rel.rolling(ws, min_periods=2).median().shift(1).to_numpy()
+        ref_np = rel_ref.to_numpy()
+        since = b["since_jump_days"].to_numpy()
+        pos = np.arange(len(rel))
+        j0 = np.where(np.isfinite(since), pos - np.round(np.nan_to_num(since) * pd_), -1).astype(int)
+        ok = j0 >= 0
+        rel_pre = np.where(ok, rel_pre_med[np.clip(j0, 0, None)], np.nan)
+        ref_j0 = np.where(ok, ref_np[np.clip(j0, 0, None)], np.nan)
+        rel_now = rel.to_numpy()
+        out["rel_jump"] = np.clip(rel_now - rel_pre, -20, 20)                       # moved vs neighbors?
+        out["rel_away"] = np.clip(np.abs(rel_now - ref_j0) - np.abs(rel_pre - ref_j0), -20, 20)  # away from norm?
     if shift:
         out = out.shift(-shift)
         out[["has_nb", "nb_count"]] = out[["has_nb", "nb_count"]].fillna(0.0)
