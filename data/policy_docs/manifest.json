@@ -6,7 +6,7 @@
     "region": "India",
     "url": "https://www.cgwb.gov.in/cgwbpnm/download/340",
     "file": "gec2015.pdf",
-    "status": "FAILED: curl: curl exit 35; curl -k: curl exit 35; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify)",
+    "status": "FAILED: download blocked (TLS). Local gec2015.pdf is a byte-identical copy of nagpur_naquim_2021.pdf (not GEC-2015); the indexer skips it as a duplicate",
     "sha256": null,
     "bytes": 0
   },

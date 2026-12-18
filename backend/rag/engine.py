@@ -16,7 +16,12 @@ from backend.rag.index import INDEX_DIR, Embedder, tokenize
 NO_ANSWER = "No grounded recommendation found."
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 _LLM_DOWN_UNTIL = 0.0      # skip the LLM for 60 s after a connection failure (fast extractive fallback)
-OLLAMA_MODEL = os.environ.get("NEERSETU_LLM", "qwen2.5:7b-instruct")
+# Ollama structured output: decoding is constrained to this schema (Ollama >= 0.5)
+_REC_SCHEMA = {"type": "object", "required": ["recommendations"], "properties": {"recommendations": {
+    "type": "array", "maxItems": 5, "items": {"type": "object", "required": ["source", "recommendation"],
+                                             "properties": {"source": {"type": "string", "pattern": "^S[0-9]+$"},
+                                                            "recommendation": {"type": "string"}}}}}}
+OLLAMA_MODEL = os.environ.get("NEERSETU_LLM", "qwen2.5:3b")
 RERANKER = os.environ.get("NEERSETU_RERANKER", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
 CITE_RE = re.compile(r"\[([A-Za-z0-9_\-]+),\s*p\.?\s*(\d+)(?:\s*-\s*(\d+))?\]")
 
@@ -175,12 +180,17 @@ class RAG:
     def _ollama(self, query: str, hits: list[Hit], timeout: float) -> str:
         import requests
 
-        ctx = "\n\n".join(f"<<{h.cite}>>\n{h.chunk['text'][:3500]}" for h in hits)
+        # Sources are labelled S1..Sk; the model returns JSON {source, recommendation}. Citations are attached in
+        # code from the source label, so small models cannot invent or mangle [doc, page] tags. The verifier then
+        # still checks that each recommendation is supported by the cited text.
+        ctx = "\n\n".join(f"[S{i + 1}]\n{h.chunk['text'][:2500]}" for i, h in enumerate(hits))
         prompt = (
-            "You are a groundwater policy assistant. Use ONLY the sources below. Do not use outside knowledge.\n"
-            "Write 2-5 concise recommendations as lines starting with '- '. Every line MUST end with the exact citation "
-            "tag of the source it comes from, e.g. [doc_id, p.12]. If the sources do not support any recommendation, "
-            f"reply exactly: {NO_ANSWER}\n\nSITUATION: {query}\n\nSOURCES:\n{ctx}\n\nRECOMMENDATIONS:\n")
+            "You are a groundwater policy assistant. Use ONLY the numbered sources; no outside knowledge.\n\n"
+            f"SOURCES:\n{ctx}\n\nSITUATION: {query}\n\n"
+            "TASK: give 2-5 recommendations for this situation. Each item has 'source' (the label of the ONE source "
+            "it comes from, e.g. \"S2\") and 'recommendation' (one actionable sentence restating what that source "
+            "says, using its own wording where possible). If no source supports a recommendation, return an empty "
+            "list.")
         global _LLM_DOWN_UNTIL
         if time.monotonic() < _LLM_DOWN_UNTIL:
             raise ConnectionError("llm marked down")
@@ -190,10 +200,27 @@ class RAG:
             _LLM_DOWN_UNTIL = time.monotonic() + 60
             raise
         r = requests.post(f"{OLLAMA_URL}/api/generate", timeout=(1.0, timeout),
-                          json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False,
-                                "options": {"temperature": 0.1, "num_predict": 400}})
+                          json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "format": _REC_SCHEMA,
+                                "options": {"temperature": 0.1, "num_predict": 500}})
         r.raise_for_status()
-        return r.json()["response"]
+        raw = r.json()["response"]
+        try:
+            items = json.loads(raw).get("recommendations", [])
+        except (json.JSONDecodeError, AttributeError):
+            return raw                                     # free text → verifier decides (usually rejects)
+        if not items:
+            return NO_ANSWER
+        lines = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            m = re.fullmatch(r"\s*S?(\d+)\s*", str(it.get("source", "")))
+            text = str(it.get("recommendation", "")).strip()
+            if m and 1 <= int(m.group(1)) <= len(hits) and text:
+                lines.append(f"- {text} {hits[int(m.group(1)) - 1].cite}")
+            elif text:
+                lines.append(f"- {text}")                  # no valid source → verifier rejects it
+        return "\n".join(lines)
 
     def extractive(self, query: str, hits: list[Hit], n: int = 3) -> list[dict]:
         q = set(tokenize(query))

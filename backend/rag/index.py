@@ -73,9 +73,18 @@ def build(docs_dir: Path = DOCS, out_dir: Path = INDEX_DIR, use_e5: bool = True)
     srcs = Path(__file__).with_name("sources.json")
     for s in json.loads(srcs.read_text()):
         meta_by_file[f"{s['doc_id']}.pdf"] = s
+    import hashlib
+
     chunks: list[Chunk] = []
     skipped = []
-    for pdf in sorted(docs_dir.glob("*.pdf")):
+    seen_hash: dict[str, str] = {}
+    # deterministic order with files newest-last, so an earlier-cached original keeps its identity over a copy
+    for pdf in sorted(docs_dir.glob("*.pdf"), key=lambda p: (p.stat().st_mtime, p.name)):
+        h = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        if h in seen_hash:                         # byte-identical duplicate (e.g. mis-named copy) → skip
+            skipped.append(f"{pdf.name}: duplicate of {seen_hash[h]}")
+            continue
+        seen_hash[h] = pdf.name
         meta = meta_by_file.get(pdf.name, {"doc_id": pdf.stem, "title": pdf.stem, "region": "", "publisher": ""})
         try:
             chunks += chunk_pdf(pdf, meta)

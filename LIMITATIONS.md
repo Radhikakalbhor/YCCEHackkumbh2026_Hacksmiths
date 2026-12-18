@@ -32,9 +32,14 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
 
   To fix: download each in a browser, save it as `data/policy_docs/<doc_id>.pdf`, then run `run.ps1 rag-index`.
 - **Not automated:** Jal Shakti Abhiyan materials, other GSDA reports and CGWB extraction/NOC guidelines.
-- **No LLM installed.** Ollama is not on this machine, so answers use the extractive path (top chunks plus
-  `[doc, page]` citations). Grounded LLM generation and its verifier need `ollama pull qwen2.5:3b` (set
-  `NEERSETU_LLM=qwen2.5:3b`).
+- **Small local LLM.** Generation uses Ollama `qwen2.5:3b` (override with `NEERSETU_LLM`). With free-form
+  prompts it ignored the citation format, so output is constrained to a JSON schema with source labels
+  (S1..Sk), and `[doc, page]` citations are attached in code. The verifier still rejects lines with too little
+  word overlap with the cited text (typically 0–1 of 3–5 lines per answer). Answers take about 6–9 s on CPU.
+  If Ollama is down, the extractive fallback is used.
+- **`data/policy_docs/gec2015.pdf` is not GEC-2015.** It is a byte-identical copy of `nagpur_naquim_2021.pdf`.
+  The indexer skips duplicates by SHA-256, so it is not cited under the GEC name. Replace it with the real
+  report to enable the norms update.
 
 ## Norms
 - **`backend/analytics/norms.json` is NOT verified** (`"_verified": false`). The GEC-2015 report did not download,

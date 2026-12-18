@@ -5,7 +5,7 @@ Mirrors (non-government hosts) are marked; verify against the official publisher
 
 | doc_id | title | publisher | region | status | url |
 |---|---|---|---|---|---|
-| gec2015 | Report of the Ground Water Resource Estimation Committee (GEC-2015) | CGWB | India | FAILED: curl: curl exit 35; curl -k: curl exit 35; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify) | <https://www.cgwb.gov.in/cgwbpnm/download/340> |
+| gec2015 | Report of the Ground Water Resource Estimation Committee (GEC-2015) | CGWB | India | FAILED: download blocked (TLS). Local gec2015.pdf is a byte-identical copy of nagpur_naquim_2021.pdf (not GEC-2015); the indexer skips it as a duplicate | <https://www.cgwb.gov.in/cgwbpnm/download/340> |
 | gec2015_guidelines | Detailed Guidelines for Implementing the Ground Water Resource Estimation Methodology 2015 | CGWB | India | OK | <https://cgwb.gov.in/cgwbpnm/public/uploads/documents/16871635141564318654file.pdf> |
 | atal_bhujal_guidelines | Atal Bhujal Yojana Program Guidelines (2020) | Ministry of Jal Shakti (mirror: IELRC) | India | OK | <https://www.ielrc.org/content/e2011.pdf> |
 | nagpur_naquim_2021 | Aquifer Maps and Ground Water Management Plan, Nagpur District (AAP 2019-20) | CGWB | Nagpur | OK | <https://cgwb.gov.in/sites/default/files/2022-11/6_nagpur_district.pdf> |
