@@ -10,13 +10,18 @@ export function validCoord(lat, lon) {
   return Number.isFinite(a) && Number.isFinite(b) && a >= -90 && a <= 90 && b >= -180 && b <= 180
 }
 
+export function normRisk(risk) {
+  return risk && Object.prototype.hasOwnProperty.call(RISK_RANK, risk) ? risk : 'Insufficient data'
+}
+
 // Split /map stations into plottable wells and wells without coordinates; optional risk filter (Set of classes).
 export function splitWells(stations, riskFilter) {
   const plotted = [], missing = []
   for (const s of stations || []) {
     if (!validCoord(s.lat, s.lon)) { missing.push(s); continue }
-    if (riskFilter && !riskFilter.has(s.risk)) continue
-    plotted.push({ ...s, lat: Number(s.lat), lon: Number(s.lon) })
+    const risk = normRisk(s.risk)
+    if (riskFilter && !riskFilter.has(risk)) continue
+    plotted.push({ ...s, risk, lat: Number(s.lat), lon: Number(s.lon) })
   }
   return { plotted, missing }
 }
@@ -24,11 +29,20 @@ export function splitWells(stations, riskFilter) {
 export function toGeoJSON(wells) {
   return {
     type: 'FeatureCollection',
-    features: wells.map((w) => ({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [w.lon, w.lat] },
-      properties: { id: w.station_id, risk: w.risk || 'Insufficient data', rank: RISK_RANK[w.risk] ?? 0, qc: w.qc_flags > 0 ? 1 : 0 },
-    })),
+    features: wells.map((w) => {
+      const risk = normRisk(w.risk)
+      return {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [w.lon, w.lat] },
+        properties: {
+          id: w.station_id,
+          risk,
+          rank: RISK_RANK[risk] ?? 0,
+          qc: w.qc_flags > 0 ? 1 : 0,
+          alerts: w.open_alerts ?? 0,
+        },
+      }
+    }),
   }
 }
 

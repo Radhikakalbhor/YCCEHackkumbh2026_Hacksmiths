@@ -23,3 +23,34 @@ test('wells without valid coordinates are excluded, not defaulted', () => {
   assert.equal(boundsOf([]), null)
   assert.deepEqual(splitWells(st, new Set(['Critical'])).plotted.map((w) => w.station_id), ['g'])
 })
+
+test('all 10 severity filter combinations work accurately across all 5 categories', () => {
+  const sample = [
+    { station_id: 'c1', lat: 20.1, lon: 77.1, risk: 'Critical', qc_flags: 1 },
+    { station_id: 'h1', lat: 20.2, lon: 77.2, risk: 'High', qc_flags: 0 },
+    { station_id: 'm1', lat: 20.3, lon: 77.3, risk: 'Moderate', qc_flags: 0 },
+    { station_id: 'l1', lat: 20.4, lon: 77.4, risk: 'Low', qc_flags: 0 },
+    { station_id: 'i1', lat: 20.5, lon: 77.5, risk: null, qc_flags: 0 },
+    { station_id: 'i2', lat: 20.6, lon: 77.6, risk: 'Insufficient data', qc_flags: 0 },
+  ]
+
+  const cases = [
+    [['Critical'], ['c1']],
+    [['High'], ['h1']],
+    [['Moderate'], ['m1']],
+    [['Low'], ['l1']],
+    [['Insufficient data'], ['i1', 'i2']],
+    [['Critical', 'High'], ['c1', 'h1']],
+    [['High', 'Moderate'], ['h1', 'm1']],
+    [['Critical', 'High', 'Moderate'], ['c1', 'h1', 'm1']],
+    [['Critical', 'High', 'Moderate', 'Low', 'Insufficient data'], ['c1', 'h1', 'm1', 'l1', 'i1', 'i2']],
+    [[], []],
+  ]
+
+  for (const [enabled, expectedIds] of cases) {
+    const { plotted } = splitWells(sample, new Set(enabled))
+    assert.deepEqual(plotted.map((w) => w.station_id), expectedIds)
+    const gj = toGeoJSON(plotted)
+    assert.equal(gj.features.length, expectedIds.length)
+  }
+})

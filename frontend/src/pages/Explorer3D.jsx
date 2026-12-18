@@ -15,6 +15,7 @@ const EXAG = Number(ENV.VITE_TERRAIN_EXAGGERATION) || 1.5
 const NAGPUR = [79.0882, 21.1458]          // default view only when no well has coordinates
 const BLANK_STYLE = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#e2e8f0' } }] }
 const QC_OUTLINE = '#a21caf'
+const CLUSTER_THRESHOLD = 50               // keep individual wells unclustered for small sets so no severity is hidden
 
 async function fetchOk(url, ms = 6000) {
   const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms)
@@ -32,24 +33,47 @@ async function terrainReachable() {
 
 const riskColorExpr = (prop) => ['match', ['get', prop], ...Object.entries(RISK_RANK).flatMap(([k, r]) => [r, RISK_COLORS[k] || '#64748b']), '#64748b']
 
-function addWellLayers(map, hasGlyphs) {
+function addWellLayers(map, useCluster) {
   map.addSource('wells', {
-    type: 'geojson', data: toGeoJSON([]), cluster: true, clusterRadius: 45, clusterMaxZoom: 11,
-    clusterProperties: { maxRank: ['max', ['get', 'rank']], anyQc: ['max', ['get', 'qc']] },
+    type: 'geojson',
+    data: toGeoJSON([]),
+    cluster: useCluster,
+    clusterRadius: 28,
+    clusterMaxZoom: 10,
+    ...(useCluster ? {
+      clusterProperties: {
+        maxRank: ['max', ['get', 'rank']],
+        anyQc: ['max', ['get', 'qc']],
+        nCrit: ['+', ['case', ['==', ['get', 'rank'], 4], 1, 0]],
+        nHigh: ['+', ['case', ['==', ['get', 'rank'], 3], 1, 0]],
+        nMod: ['+', ['case', ['==', ['get', 'rank'], 2], 1, 0]],
+        nLow: ['+', ['case', ['==', ['get', 'rank'], 1], 1, 0]],
+        nIns: ['+', ['case', ['==', ['get', 'rank'], 0], 1, 0]],
+      },
+    } : {}),
   })
-  map.addLayer({ id: 'clusters', type: 'circle', source: 'wells', filter: ['has', 'point_count'], paint: {
-    'circle-color': riskColorExpr('maxRank'), 'circle-opacity': 0.9,
-    'circle-radius': ['step', ['get', 'point_count'], 14, 20, 18, 100, 24, 500, 30],
-    'circle-stroke-width': ['case', ['==', ['get', 'anyQc'], 1], 3, 1.5],
-    'circle-stroke-color': ['case', ['==', ['get', 'anyQc'], 1], QC_OUTLINE, '#ffffff'] } })
-  if (hasGlyphs) {
-    map.addLayer({ id: 'cluster-count', type: 'symbol', source: 'wells', filter: ['has', 'point_count'],
-      layout: { 'text-field': ['get', 'point_count_abbreviated'], 'text-size': 12 }, paint: { 'text-color': '#ffffff' } })
+  if (useCluster) {
+    map.addLayer({
+      id: 'clusters', type: 'circle', source: 'wells', filter: ['has', 'point_count'],
+      paint: {
+        'circle-color': riskColorExpr('maxRank'), 'circle-opacity': 0.9,
+        'circle-radius': ['step', ['get', 'point_count'], 14, 20, 18, 100, 24, 500, 30],
+        'circle-stroke-width': ['case', ['==', ['get', 'anyQc'], 1], 3, 1.5],
+        'circle-stroke-color': ['case', ['==', ['get', 'anyQc'], 1], QC_OUTLINE, '#ffffff'],
+      },
+    })
   }
-  map.addLayer({ id: 'wells-pt', type: 'circle', source: 'wells', filter: ['!', ['has', 'point_count']], paint: {
-    'circle-color': riskColorExpr('rank'), 'circle-radius': 7,
-    'circle-stroke-width': ['case', ['==', ['get', 'qc'], 1], 3, 1.5],
-    'circle-stroke-color': ['case', ['==', ['get', 'qc'], 1], QC_OUTLINE, '#ffffff'] } })
+  map.addLayer({
+    id: 'wells-pt', type: 'circle', source: 'wells',
+    ...(useCluster ? { filter: ['!', ['has', 'point_count']] } : {}),
+    paint: {
+      'circle-color': riskColorExpr('rank'),
+      'circle-radius': 8,
+      'circle-opacity': 0.95,
+      'circle-stroke-width': ['case', ['==', ['get', 'qc'], 1], 3, 1.5],
+      'circle-stroke-color': ['case', ['==', ['get', 'qc'], 1], QC_OUTLINE, '#ffffff'],
+    },
+  })
 }
 
 function enableTerrain(map) {
@@ -68,8 +92,25 @@ function disableTerrain(map) {
   map.easeTo({ pitch: 0, duration: 0 })
 }
 
+function syncWellMarkers(map, wells, markersRef, onSelect) {
+  markersRef.current.forEach((m) => m.remove())
+  markersRef.current = []
+  if (!map || wells.length > CLUSTER_THRESHOLD) return
+  for (const w of wells) {
+    const tag = document.createElement('button')
+    tag.type = 'button'
+    tag.className = `badge ${riskClass(w.risk)}`
+    tag.textContent = w.risk
+    tag.title = `${w.station_id} · ${w.risk} · ${w.open_alerts ?? 0} open alert(s)`
+    tag.style.cssText = 'font-size:10px;padding:0 5px;background:rgba(255,255,255,0.92);box-shadow:0 1px 2px rgba(0,0,0,0.2);cursor:pointer;transform:translateY(-14px)'
+    tag.addEventListener('click', (e) => { e.stopPropagation(); onSelect(w.station_id) })
+    const mk = new maplibregl.Marker({ element: tag, anchor: 'bottom' }).setLngLat([w.lon, w.lat]).addTo(map)
+    markersRef.current.push(mk)
+  }
+}
+
 export default function Explorer3D() {
-  const el = useRef(null), mapRef = useRef(null)
+  const el = useRef(null), mapRef = useRef(null), markersRef = useRef([]), popupRef = useRef(null)
   const [stations, setStations] = useState(null), [err, setErr] = useState('')
   const [ready, setReady] = useState(false), [notice, setNotice] = useState('')
   const [riskOn, setRiskOn] = useState(() => new Set(RISK_ORDER))
@@ -79,6 +120,7 @@ export default function Explorer3D() {
   const all = useMemo(() => splitWells(stations || []), [stations])
   const view = useMemo(() => splitWells(stations || [], riskOn), [stations, riskOn])
   const byId = useMemo(() => Object.fromEntries((stations || []).map((s) => [s.station_id, s])), [stations])
+  const useCluster = all.plotted.length > CLUSTER_THRESHOLD
 
   // Map lifecycle: created once stations are known (initial view depends on them), removed on unmount.
   useEffect(() => {
@@ -93,6 +135,7 @@ export default function Explorer3D() {
         attributionControl: { compact: true },
       })
       mapRef.current = map
+      popupRef.current = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12 })
       if (import.meta.env.DEV) window.__nsExplorerMap = map      // dev-only handle for automated UI checks
       map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right')
       map.addControl(new maplibregl.ScaleControl(), 'bottom-left')
@@ -106,16 +149,32 @@ export default function Explorer3D() {
       map.on('load', () => {
         if (cancelled) return
         if (terrainOk) { enableTerrain(map); terrainOn = true }
-        addWellLayers(map, !!style.glyphs)
+        addWellLayers(map, useCluster)
         if (b) map.fitBounds(b, { padding: 60, maxZoom: 12, duration: 0, pitch: terrainOk ? 60 : 0 })
         if (!terrainOk) setNotice(online ? '3D terrain unavailable (offline)' : '3D terrain unavailable (offline) · basemap unavailable, showing markers only')
-        map.on('click', 'clusters', async (e) => {
-          const f = e.features[0]
-          const z = await map.getSource('wells').getClusterExpansionZoom(f.properties.cluster_id)
-          map.easeTo({ center: f.geometry.coordinates, zoom: z })
-        })
+        if (useCluster) {
+          map.on('click', 'clusters', async (e) => {
+            const f = e.features[0]
+            const z = await map.getSource('wells').getClusterExpansionZoom(f.properties.cluster_id)
+            map.easeTo({ center: f.geometry.coordinates, zoom: z })
+          })
+          map.on('mousemove', 'clusters', (e) => {
+            const p = e.features[0].properties
+            const parts = [['Critical', p.nCrit], ['High', p.nHigh], ['Moderate', p.nMod], ['Low', p.nLow], ['Insufficient data', p.nIns]]
+              .filter(([, n]) => n > 0).map(([k, n]) => `${k}: ${n}`)
+            popupRef.current.setLngLat(e.features[0].geometry.coordinates)
+              .setHTML(`<strong>${p.point_count} wells</strong><br/>${parts.join(' · ')}`).addTo(map)
+          })
+          map.on('mouseleave', 'clusters', () => popupRef.current.remove())
+        }
         map.on('click', 'wells-pt', (e) => setSel(e.features[0].properties.id))
-        for (const l of ['clusters', 'wells-pt']) {
+        map.on('mousemove', 'wells-pt', (e) => {
+          const p = e.features[0].properties
+          popupRef.current.setLngLat(e.features[0].geometry.coordinates)
+            .setHTML(`<strong>${p.id}</strong> · ${p.risk} · ${p.alerts ?? 0} open alert(s)`).addTo(map)
+        })
+        map.on('mouseleave', 'wells-pt', () => popupRef.current.remove())
+        for (const l of (useCluster ? ['clusters', 'wells-pt'] : ['wells-pt'])) {
           map.on('mouseenter', l, () => { map.getCanvas().style.cursor = 'pointer' })
           map.on('mouseleave', l, () => { map.getCanvas().style.cursor = '' })
         }
@@ -124,11 +183,22 @@ export default function Explorer3D() {
       ro = new ResizeObserver(() => map.resize())
       ro.observe(el.current)
     })()
-    return () => { cancelled = true; ro?.disconnect(); map?.remove(); mapRef.current = null; setReady(false) }
+    return () => {
+      cancelled = true
+      ro?.disconnect()
+      markersRef.current.forEach((m) => m.remove())
+      markersRef.current = []
+      popupRef.current?.remove()
+      map?.remove()
+      mapRef.current = null
+      setReady(false)
+    }
   }, [stations]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (ready) mapRef.current?.getSource('wells')?.setData(toGeoJSON(view.plotted))
+    if (!ready || !mapRef.current) return
+    mapRef.current.getSource('wells')?.setData(toGeoJSON(view.plotted))
+    syncWellMarkers(mapRef.current, view.plotted, markersRef, setSel)
   }, [ready, view])
 
   const toggle = (k) => setRiskOn((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n })
@@ -156,6 +226,11 @@ export default function Explorer3D() {
             <p>{all.missing.length.toLocaleString()} well(s) have no latitude/longitude in the source data, so they are not placed on the map.
               Coordinates are never generated or guessed. Supply a station metadata file with lat/lon to enable markers.</p>
           </div>)}
+        {stations && all.plotted.length > 0 && view.plotted.length === 0 && (
+          <div className="explorer-overlay card" role="status">
+            <h2>No severity categories selected</h2>
+            <p>Enable one or more severity filters above to display wells on the map.</p>
+          </div>)}
         {sel && byId[sel] && <WellPanel st={byId[sel]} onClose={() => setSel(null)} onDetail={() => setDetail(sel)} />}
       </div>
       {detail && (
@@ -169,7 +244,7 @@ export default function Explorer3D() {
   )
 }
 
-const NA = <span className="muted">not available</span>
+const NA = <span className="muted">Data unavailable</span>
 
 function WellPanel({ st, onClose, onDetail }) {
   const [series, setSeries] = useState(null), [an, setAn] = useState(null), [err, setErr] = useState('')
@@ -197,7 +272,7 @@ function WellPanel({ st, onClose, onDetail }) {
         <dt>block</dt><dd>{meta.block || NA}</dd>
         <dt>district</dt><dd>{st.district || NA}</dd>
         <dt>resolution</dt><dd><span className="chip">{seasonal ? 'seasonal' : 'live'}</span></dd>
-        <dt>latest depth</dt><dd>{last ? <>{fmt(last.depth)} m bgl <span className="muted">· {period}</span></> : NA}</dd>
+        <dt>latest reading</dt><dd>{last ? <>{fmt(last.depth)} m {last.depth < 0 ? '(telemetry)' : 'bgl'} <span className="muted">· {period}</span></> : NA}</dd>
         <dt>risk class</dt><dd>{risk ? <span className={`badge ${riskClass(risk)}`}>{risk}</span> : NA}</dd>
         <dt>QC (latest)</dt><dd>{last?.label ? <>{last.label}{last.reason ? <span className="muted"> · {last.reason}</span> : null}</> : NA}</dd>
         <dt>QC flags</dt><dd>{st.qc_flags ?? 0}</dd>

@@ -84,6 +84,7 @@
      "q90_abs_err_test_m": 0.846703496173215
     }
    },
+   "weather_features": false,
    "best": "random_forest"
   },
   "next_year": {
@@ -151,14 +152,15 @@
      "q90_abs_err_test_m": 0.6722433223724363
     },
     "random_forest": {
-     "rmse": 0.47368575449896144,
-     "mae": 0.4030698975129624,
-     "skill_vs_persistence": 0.3180423313482108,
+     "rmse": 0.4736857544989613,
+     "mae": 0.40306989751296207,
+     "skill_vs_persistence": 0.318042331348211,
      "conformal_q90_m": 0.4534878039770701,
      "coverage90_test": 0.7,
      "q90_abs_err_test_m": 0.7106473624442012
     }
    },
+   "weather_features": false,
    "best": "random_forest"
   }
  }
