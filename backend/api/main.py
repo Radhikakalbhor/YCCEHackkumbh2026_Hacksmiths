@@ -115,6 +115,14 @@ async def me(c: dict = Depends(claims)):
 
 # ------------------------------------------------------------------ ingestion → full pipeline
 async def _publish(ev: dict) -> None:
+    if ev.get("type") == "pipeline_step":
+        lr = STATE.get("last_run")
+        if not lr or lr.get("run_id") != ev["run_id"]:
+            lr = STATE["last_run"] = {"run_id": ev["run_id"], "steps": {}, "done": False}
+        lr["steps"][str(ev["step"])] = ev
+    elif ev.get("type") == "pipeline_done" and STATE.get("last_run", {}) and STATE["last_run"]["run_id"] == ev["run_id"]:
+        STATE["last_run"].update({"done": True, "total_s": ev["total_s"], "stations_count":
+                                  ev.get("stations_count", len(ev.get("stations", [])))})
     bus.publish(ev)
 
 
@@ -192,6 +200,8 @@ async def replay(file: UploadFile = File(...), speed: float = Form(6 * 3600), st
         stem = (file.filename or "station_0").rsplit(".", 1)[0]
         norm, rep = mapper.normalize(df, default_station=station_id or stem, overrides=_overrides(mapping),
                                      unit_override=unit)
+        if rep.resolution == "seasonal":
+            raise ValueError("seasonal (year + season) data has no observation timestamps to replay; use /upload")
         sim = ReplaySimulator(norm, speed=speed)
     except ValueError as e:
         raise HTTPException(422, str(e))
@@ -228,18 +238,51 @@ async def health():
 
 @app.get("/map")
 async def map_layer(c: dict = Depends(need("view_map"))):
-    """Stations with latest risk (from open alerts), stage proxy and coordinates for the GIS map."""
+    """Every station with its risk class and coordinates. Risk comes from the stored analytics (§3.3) when
+    available, else from open alerts. Stations without coordinates are returned with lat/lon = null and
+    has_coords = false; the client lists them instead of placing markers (coordinates are never generated)."""
     def q(cn):
-        st = pd.read_sql_query("SELECT station_id, name, lat, lon, district, state FROM stations", cn)
+        st = pd.read_sql_query("SELECT s.station_id, s.name, s.lat, s.lon, s.district, s.state, s.resolution, "
+                               "a.risk AS risk_analytics, a.risk_score FROM stations s "
+                               "LEFT JOIN station_analytics a ON a.station_id=s.station_id", cn)
         al = pd.read_sql_query("SELECT station_id, alert_type, severity FROM alerts WHERE status='OPEN'", cn)
         rank = {"Watch": 1, "Warning": 2, "Critical": 3}
         sev = al.assign(r=al.severity.map(rank)).groupby("station_id").r.max()
-        st["risk"] = st.station_id.map(lambda s: {0: "Low", 1: "Moderate", 2: "High", 3: "Critical"}[int(sev.get(s, 0))])
+        by_alert = st.station_id.map(lambda s: {0: "Low", 1: "Moderate", 2: "High", 3: "Critical"}[int(sev.get(s, 0))])
+        st["risk"] = st["risk_analytics"].fillna(by_alert)
+        st["risk_source"] = st["risk_analytics"].notna().map({True: "analytics", False: "open_alerts"})
         st["open_alerts"] = st.station_id.map(al.groupby("station_id").size()).fillna(0).astype(int)
+        st["has_coords"] = st.lat.notna() & st.lon.notna() & st.lat.between(-90, 90) & st.lon.between(-180, 180)
         rain = pd.read_sql_query("SELECT station_id, SUM(rainfall_mm) AS rain_30d FROM readings_raw WHERE ts >= "
                                  "(SELECT datetime(MAX(ts), '-30 days') FROM readings_raw) GROUP BY station_id", cn)
-        return st.merge(rain, on="station_id", how="left")
+        return st.drop(columns="risk_analytics").merge(rain, on="station_id", how="left")
     return _records(await _db(q))
+
+
+@app.get("/summary")
+async def summary(c: dict = Depends(need("view_map"))):
+    """Dataset-level counts for dashboard headers and empty states."""
+    def q(cn):
+        one = lambda sql: cn.execute(sql).fetchone()[0]  # noqa: E731
+        risk = pd.read_sql_query("SELECT COALESCE(risk,'(not analysed)') AS risk, COUNT(*) n FROM stations s LEFT JOIN "
+                                 "station_analytics a ON a.station_id=s.station_id GROUP BY 1", cn)
+        res = pd.read_sql_query("SELECT resolution, COUNT(*) n FROM stations GROUP BY 1", cn)
+        return {"stations": one("SELECT COUNT(*) FROM stations"),
+                "stations_with_coords": one("SELECT COUNT(*) FROM stations WHERE lat IS NOT NULL AND lon IS NOT NULL"),
+                "by_resolution": dict(zip(res.resolution, res.n.astype(int))),
+                "risk": dict(zip(risk.risk, risk.n.astype(int))),
+                "readings_timestamp": one("SELECT COUNT(*) FROM readings_raw"),
+                "readings_seasonal": one("SELECT COUNT(*) FROM readings_seasonal_raw"),
+                "open_alerts": one("SELECT COUNT(*) FROM alerts WHERE status='OPEN'"),
+                "qc_events": one("SELECT COUNT(*) FROM qc_events"),
+                "last_run": STATE.get("last_run")}
+    return await _db(q)
+
+
+@app.get("/pipeline/last")
+async def pipeline_last():
+    """Step events (real elapsed/duration per stage) of the most recent pipeline run, for late-joining clients."""
+    return STATE.get("last_run") or {}
 
 
 @app.get("/stations")
@@ -249,15 +292,46 @@ async def stations(c: dict = Depends(need("view_map"))):
 
 @app.get("/stations/{station_id}/series")
 async def series(station_id: str, c: dict = Depends(need("view_map"))):
-    """Trend view: raw vs clean, QC labels, rainfall, latest forecast band."""
+    """Trend view: raw vs clean, QC labels, rainfall, latest forecast band. Seasonal stations return their
+    year/season readings with nominal periods (resolution='seasonal'); nothing is interpolated."""
     def q(cn):
-        clean = pd.read_sql_query("SELECT ts, value_raw_m, value_clean_m, label, provisional, confidence "
+        r = cn.execute("SELECT resolution FROM stations WHERE station_id=?", (station_id,)).fetchone()
+        if r is None:
+            raise HTTPException(404, f"unknown station {station_id}")
+        if r[0] == "seasonal":
+            s = pd.read_sql_query("SELECT c.year, c.season, c.period_start, c.period_end, c.value_raw_m, "
+                                  "c.value_clean_m, c.quality_flag, r.status_original, c.label, c.usable, c.reason "
+                                  "FROM readings_seasonal_clean c LEFT JOIN readings_seasonal_raw r ON r.id=c.raw_id "
+                                  "WHERE c.station_id=? ORDER BY c.period_start", cn, params=(station_id,))
+            fc = pd.read_sql_query("SELECT * FROM forecasts WHERE station_id=? AND issued_at=(SELECT MAX(issued_at) "
+                                   "FROM forecasts WHERE station_id=?)", cn, params=(station_id, station_id))
+            return {"resolution": "seasonal", "seasonal": _records(s), "forecast": _records(fc), "clean": [],
+                    "rain": []}
+        clean =pd.read_sql_query("SELECT ts, value_raw_m, value_clean_m, label, provisional, confidence "
                                   "FROM readings_clean WHERE station_id=? ORDER BY ts", cn, params=(station_id,))
         rain = pd.read_sql_query("SELECT ts, rainfall_mm FROM readings_raw WHERE station_id=? AND rainfall_mm IS NOT NULL "
                                  "ORDER BY ts", cn, params=(station_id,)).drop_duplicates("ts")
         fc = pd.read_sql_query("SELECT * FROM forecasts WHERE station_id=? ORDER BY id DESC LIMIT 3", cn,
                                params=(station_id,))
-        return {"clean": _records(clean), "rain": _records(rain), "forecast": _records(fc)}
+        return {"resolution": "timestamp", "clean": _records(clean), "rain": _records(rain), "forecast": _records(fc)}
+    return await _db(q)
+
+
+@app.get("/stations/{station_id}/analytics")
+async def station_analytics(station_id: str, c: dict = Depends(need("view_map"))):
+    """Stored §3.3 analytics (risk with reasons, slopes, recharge per year, forecasts with intervals)."""
+    def q(cn):
+        st = cn.execute("SELECT station_id, name, lat, lon, district, state, resolution, meta FROM stations "
+                        "WHERE station_id=?", (station_id,)).fetchone()
+        if st is None:
+            raise HTTPException(404, f"unknown station {station_id}")
+        a = cn.execute("SELECT payload, computed_at FROM station_analytics WHERE station_id=?", (station_id,)).fetchone()
+        st = dict(st)
+        st["meta"] = json.loads(st["meta"]) if st.get("meta") else {}
+        if a is None:
+            return {"station": st, "analytics": None,
+                    "why_empty": "no analytics yet: needs ≥30 QC-valid days (DWLR) or a processed seasonal file"}
+        return {"station": st, "analytics": json.loads(a[0]), "computed_at": a[1]}
     return await _db(q)
 
 
@@ -304,7 +378,7 @@ async def forecasts(station_id: str, c: dict = Depends(need("view_forecasts"))):
 async def metrics(c: dict = Depends(need("view_metrics"))):
     from backend import config
     out = {}
-    for name in ("qc_report", "forecast_report", "forecast_backtest", "eval_summary"):
+    for name in ("qc_report", "forecast_report", "forecast_backtest", "eval_summary", "seasonal_forecast_report"):
         p = config.ROOT / "eval" / f"{name}.json"
         if p.exists():
             out[name] = json.loads(p.read_text())

@@ -35,8 +35,13 @@ export function subscribe(onEvent) {
   return () => { closed = true; ws && ws.close() }
 }
 
-export const RISK_COLORS = { Low: '#1e8e3e', Moderate: '#f9ab00', High: '#e8710a', Critical: '#d93025' }
+export const RISK_COLORS = { Low: '#15803d', Moderate: '#b45309', High: '#c2410c', Critical: '#b91c1c', 'Insufficient data': '#64748b' }
+export const RISK_ORDER = ['Critical', 'High', 'Moderate', 'Low', 'Insufficient data']
 export const LABEL_COLORS = {
-  NORMAL: '#1a73e8', TRUE_DEPLETION: '#a142f4', SENSOR_SPIKE: '#d93025', SENSOR_FLATLINE: '#e8710a',
-  SENSOR_DRIFT: '#f9ab00', GAP: '#9aa0a6',
+  NORMAL: '#0369a1', TRUE_DEPLETION: '#7c3aed', SENSOR_SPIKE: '#b91c1c', SENSOR_FLATLINE: '#c2410c',
+  SENSOR_DRIFT: '#b45309', GAP: '#64748b', OUTLIER: '#b91c1c', SEASONAL_JUMP: '#c2410c', RANGE: '#b91c1c',
 }
+export const SEASON_COLORS = { pre: '#c2410c', monsoon: '#0f766e', post: '#0369a1', post_rabi: '#7c3aed' }
+export const SEASON_LABEL = { pre: 'pre-monsoon', monsoon: 'monsoon', post: 'post-monsoon', post_rabi: 'post-monsoon (rabi)' }
+export const fmt = (v, d = 2) => (v == null || Number.isNaN(+v) ? '—' : Number(v).toFixed(d))
+export const riskClass = (r) => (r === 'Insufficient data' ? 'Insufficient' : r || 'none')

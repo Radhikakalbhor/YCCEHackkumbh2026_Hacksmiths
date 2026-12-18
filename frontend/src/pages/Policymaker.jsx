@@ -1,35 +1,39 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import StationMap from '../map/StationMap.jsx'
-import { AlertsTable, Exports } from '../components/Panels.jsx'
+import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
+import StationDetail from '../components/StationDetail.jsx'
+import { AlertsTable } from '../components/Panels.jsx'
 
-// State/district risk map, alert counts, intervention outcomes, PDF briefs.
+// Risk overview, alert counts, intervention outcomes, PDF briefs.
 export default function Policymaker({ lang }) {
   const [counts, setCounts] = useState([]), [outcomes, setOutcomes] = useState([]), [sel, setSel] = useState(null)
   useEffect(() => {
     api('/alerts/counts').then(setCounts).catch(() => {})
     api('/tickets').then(setOutcomes).catch(() => {})
   }, [])
-  const byDistrict = counts.reduce((m, r) => { const k = r.district || 'unassigned'; m[k] = (m[k] || 0) + r.n; return m }, {})
+  const byType = counts.filter((r) => r.status === 'OPEN').reduce((m, r) => { const k = `${r.alert_type}|${r.severity}`; m[k] = (m[k] || 0) + r.n; return m }, {})
+  const done = outcomes.filter((t) => t.notes?.outcome)
   return (
     <>
-      <div className="grid2">
-        <div className="card"><h2>Risk map</h2><StationMap onSelect={setSel} /></div>
-        <div className="card">
-          <h2>Alert counts</h2>
-          <table><thead><tr><th>district</th><th>alerts</th></tr></thead>
-            <tbody>{Object.entries(byDistrict).map(([d, n]) => <tr key={d}><td>{d}</td><td>{n}</td></tr>)}</tbody></table>
-          <table style={{ marginTop: 8 }}><thead><tr><th>trigger</th><th>severity</th><th>status</th><th>n</th></tr></thead>
-            <tbody>{counts.map((r, i) => <tr key={i}><td>{r.alert_type}</td><td>{r.severity}</td><td>{r.status}</td><td>{r.n}</td></tr>)}</tbody></table>
-          <h2 style={{ marginTop: 12 }}>Station brief {sel && <Exports stationId={sel} csv={false} />}</h2>
-          {!sel && <p className="muted">Click a station for its PDF brief.</p>}
+      <SummaryStrip />
+      <div className="grid-even">
+        <StationBrowser title="Risk overview" onSelect={setSel} selected={sel} />
+        <div style={{ display: 'grid', gap: 16, alignContent: 'start' }}>
+          <div className="card"><h2>Open alerts by trigger</h2>
+            {Object.keys(byType).length === 0 ? <div className="empty">No open alerts.</div> :
+              <table><thead><tr><th>trigger</th><th>severity</th><th className="num">open</th></tr></thead>
+                <tbody>{Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, n]) => { const [t, s] = k.split('|'); return <tr key={k}><td><span className="chip">{t}</span></td><td><span className={`badge ${s}`}>{s}</span></td><td className="num">{n.toLocaleString()}</td></tr> })}</tbody></table>}
+            <p className="muted">District/block breakdown needs station metadata; stations without it are counted under "unassigned".</p>
+          </div>
+          <StationDetail stationId={sel} csv={false} />
         </div>
       </div>
       <div className="card"><h2>Intervention outcomes (data-driven)</h2>
-        <table><thead><tr><th>ticket</th><th>station</th><th>intervention</th><th>verdict</th><th>slope before → after (cm/day)</th></tr></thead>
-          <tbody>{outcomes.filter((t) => t.notes?.outcome).map((t) => (
-            <tr key={t.id}><td>{t.id}</td><td>{t.station_id}</td><td>{t.notes.implementation?.intervention}</td>
-              <td>{t.notes.outcome.verdict}</td><td>{t.notes.outcome.pre_slope_cm_per_day} → {t.notes.outcome.post_slope_cm_per_day}</td></tr>))}</tbody></table>
+        {done.length === 0 ? <div className="empty">No closed interventions yet: outcomes appear after an officer report and ≥14 days of post-intervention data.</div> :
+          <div className="table-wrap"><table><thead><tr><th>ticket</th><th>station</th><th>intervention</th><th>verdict</th><th>slope before → after (cm/day)</th></tr></thead>
+            <tbody>{done.map((t) => (
+              <tr key={t.id}><td>{t.id}</td><td className="mono">{t.station_id}</td><td>{t.notes.implementation?.intervention}</td>
+                <td>{t.notes.outcome.verdict}</td><td className="num">{t.notes.outcome.pre_slope_cm_per_day} → {t.notes.outcome.post_slope_cm_per_day}</td></tr>))}</tbody></table></div>}
       </div>
       <div className="card"><h2>Alerts</h2><AlertsTable lang={lang} onSelect={setSel} /></div>
     </>

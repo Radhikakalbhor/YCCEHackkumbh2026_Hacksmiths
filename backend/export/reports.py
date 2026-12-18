@@ -14,7 +14,14 @@ NOTICE = ("Specific-yield and infiltration norms are UNVERIFIED placeholders (GE
 
 
 def station_csv(conn, station_id: str) -> bytes:
-    raw = pd.read_sql_query("SELECT ts, value_m AS raw_m, rainfall_mm FROM readings_raw WHERE station_id=? ORDER BY ts, id",
+    seas = pd.read_sql_query("SELECT c.station_id, c.year, c.season, c.period_start AS nominal_period_start, "
+                             "c.period_end AS nominal_period_end, c.value_raw_m AS raw_m, c.value_clean_m AS clean_m, "
+                             "c.quality_flag, r.status_original, c.label AS qc_label, c.usable, c.reason, c.method "
+                             "FROM readings_seasonal_clean c LEFT JOIN readings_seasonal_raw r ON r.id=c.raw_id "
+                             "WHERE c.station_id=? ORDER BY c.period_start", conn, params=(station_id,))
+    if len(seas):
+        return seas.to_csv(index=False).encode()
+    raw =pd.read_sql_query("SELECT ts, value_m AS raw_m, rainfall_mm FROM readings_raw WHERE station_id=? ORDER BY ts, id",
                             conn, params=(station_id,)).drop_duplicates("ts")
     clean = pd.read_sql_query("SELECT ts, value_clean_m AS clean_m, label AS qc_label, provisional, confidence, repaired "
                               "FROM readings_clean WHERE station_id=?", conn, params=(station_id,))
@@ -30,7 +37,11 @@ def table_csv(conn, sql: str, params=()) -> bytes:
 def _brief_data(conn, station_id: str) -> dict:
     clean = pd.read_sql_query("SELECT ts, value_raw_m, value_clean_m, label FROM readings_clean WHERE station_id=? "
                               "ORDER BY ts", conn, params=(station_id,))
-    fc = pd.read_sql_query("SELECT horizon, target_ts, yhat, lo, hi, model, issued_at FROM forecasts WHERE station_id=? "
+    if clean.empty:                  # seasonal series: plotted at the NOMINAL period start (not a survey date)
+        clean = pd.read_sql_query("SELECT period_start AS ts, value_raw_m, value_clean_m, label FROM "
+                                  "readings_seasonal_clean WHERE station_id=? ORDER BY period_start", conn,
+                                  params=(station_id,))
+    fc =pd.read_sql_query("SELECT horizon, target_ts, yhat, lo, hi, model, issued_at FROM forecasts WHERE station_id=? "
                            "ORDER BY id DESC LIMIT 3", conn, params=(station_id,))
     alerts = pd.read_sql_query("SELECT id, ts, alert_type, severity, status, message FROM alerts WHERE station_id=? "
                                "ORDER BY id DESC LIMIT 20", conn, params=(station_id,))
