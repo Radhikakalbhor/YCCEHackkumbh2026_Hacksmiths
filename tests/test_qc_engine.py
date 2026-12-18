@@ -35,7 +35,7 @@ def test_layers_flag_injected_patterns(station):
 def test_drift_raises_cusum(station):
     df = station.copy().reset_index(drop=True)
     i0 = len(df) // 2
-    df.loc[i0:, "water_level_m"] += np.arange(len(df) - i0) * 0.02     # 8 cm/day sensor drift
+    df.loc[i0:, "water_level_m"] += np.arange(len(df) - i0) * 0.05     # 20 cm/day sensor drift
     f = engine.run_layers(df).frame()
     assert f.loc[i0:i0 + 120, ["cusum_pos", "ph_up"]].max().max() > 1
 

@@ -129,9 +129,14 @@ def l2_stats(g: pd.DataFrame, cadence_s: int) -> pd.DataFrame:
     out["stl_resid"] = resid
     rs = pd.Series(resid, index=g.index)
     out["stl_z"] = rs / (1.4826 * rs.abs().rolling(wl, min_periods=5).median().shift(1)).clip(lower=EPS_M)
-    dzv = out["dz"].to_numpy(dtype=float)
-    out["ph_up"], out["ph_down"] = page_hinkley(dzv)
-    out["cusum_pos"], out["cusum_neg"] = cusum(dzv)
+    # drift detectors run on day-scale changes (diurnal / sub-daily noise averages out)
+    dday = y - y.ffill().shift(per_day)
+    # reference window ends wl steps ago so a slow drift cannot absorb itself into the baseline
+    ref_med = dday.rolling(wl, min_periods=5).median().shift(wl)
+    out["dday_z"] = robust_z(dday, wl, center=ref_med)
+    dzv = out["dday_z"].to_numpy(dtype=float) / max(1.0, np.sqrt(per_day))   # de-weight overlapping windows
+    out["ph_up"], out["ph_down"] = page_hinkley(dzv, delta=0.25, lam=15.0)
+    out["cusum_pos"], out["cusum_neg"] = cusum(dzv, k=0.25, h=6.0)
     s_short = dy.rolling(ws, min_periods=3).std()
     s_long = dy.rolling(wl, min_periods=5).std().shift(ws)
     out["var_ratio"] = (s_short / s_long.clip(lower=EPS_M)).astype(float)
