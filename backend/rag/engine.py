@@ -23,6 +23,8 @@ _REC_SCHEMA = {"type": "object", "required": ["recommendations"], "properties": 
                                                             "recommendation": {"type": "string"}}}}}}
 OLLAMA_MODEL = os.environ.get("NEERSETU_LLM", "qwen2.5:3b")
 RERANKER = os.environ.get("NEERSETU_RERANKER", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
+RERANK_N = int(os.environ.get("NEERSETU_RERANK_N", 12))
+LLM_KEEP_ALIVE = os.environ.get("NEERSETU_LLM_KEEP_ALIVE", "60m")      # keep weights + KV warm between alerts
 CITE_RE = re.compile(r"\[([A-Za-z0-9_\-]+),\s*p\.?\s*(\d+)(?:\s*-\s*(\d+))?\]")
 
 
@@ -132,12 +134,15 @@ class RAG:
         if use_reranker:
             try:
                 from sentence_transformers import CrossEncoder
-                self.reranker = CrossEncoder(RERANKER, device="cpu")
+                self.reranker = CrossEncoder(RERANKER, device="cpu", max_length=256)
             except Exception:  # noqa: BLE001
                 self.reranker = None
         # confidence thresholds (calibrated per scorer; overridable)
         self.threshold = float(os.environ.get("NEERSETU_RAG_THRESHOLD",
-                                              0.5 if self.reranker else (0.80 if self.meta["embedder"] == "e5" else 0.25)))
+                                              0.8 if self.reranker else (0.80 if self.meta["embedder"] == "e5" else 0.25)))
+        # stricter bar for serving raw extracts after the verifier rejected every LLM line
+        self.extractive_threshold = float(os.environ.get("NEERSETU_RAG_EXTRACTIVE_THRESHOLD",
+                                                         0.95 if self.reranker else self.threshold + 0.05))
 
     def retrieve(self, query: str, want: dict | None = None, k: int = 6, pool: int = 20) -> list[Hit]:
         qv = self.emb.encode([query], is_query=True)
@@ -161,10 +166,16 @@ class RAG:
         hits = [Hit(self.chunks[i], dense[i], float(bm[i]) / bmax) for i in cand]
         want = want or {}
         if self.reranker is not None:
-            logits = self.reranker.predict([(query, h.chunk["text"][:1200]) for h in hits], show_progress_bar=False,
-                                           batch_size=20)
-            for h, z in zip(hits, np.atleast_1d(logits)):
+            # latency budget (<1.5 s on CPU): cross-encode only the top RERANK_N fused candidates (hits are in RRF
+            # order), inputs truncated to 256 tokens
+            head, tail = hits[:RERANK_N], hits[RERANK_N:]
+            logits = self.reranker.predict([(query, h.chunk["text"][:1000]) for h in head], show_progress_bar=False,
+                                           batch_size=RERANK_N)
+            for h, z in zip(head, np.atleast_1d(logits)):
                 h.score = float(1 / (1 + np.exp(-z)))
+            for h in tail:
+                h.score = 0.0
+            hits = head + tail
         else:
             for h in hits:
                 h.score = h.dense
@@ -201,6 +212,7 @@ class RAG:
             raise
         r = requests.post(f"{OLLAMA_URL}/api/generate", timeout=(1.0, timeout),
                           json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "format": _REC_SCHEMA,
+                                "keep_alive": LLM_KEEP_ALIVE,
                                 "options": {"temperature": 0.1, "num_predict": 500}})
         r.raise_for_status()
         raw = r.json()["response"]
@@ -221,6 +233,25 @@ class RAG:
             elif text:
                 lines.append(f"- {text}")                  # no valid source → verifier rejects it
         return "\n".join(lines)
+
+    def warmup(self) -> dict:
+        """Load LLM weights into memory (keep_alive) and run the embedder/reranker once, so the first alert
+        doesn't pay cold-start cost. Safe to call when Ollama is down."""
+        import requests
+
+        out = {"llm": False}
+        t0 = time.perf_counter()
+        self.retrieve("groundwater recharge", k=1)
+        out["retrieval_warm_s"] = round(time.perf_counter() - t0, 2)
+        try:
+            t1 = time.perf_counter()
+            requests.post(f"{OLLAMA_URL}/api/generate", timeout=(1.0, 120),
+                          json={"model": OLLAMA_MODEL, "prompt": "OK", "stream": False, "keep_alive": LLM_KEEP_ALIVE,
+                                "options": {"num_predict": 1}}).raise_for_status()
+            out["llm"], out["llm_warm_s"] = True, round(time.perf_counter() - t1, 2)
+        except Exception as e:  # noqa: BLE001
+            out["llm_error"] = type(e).__name__
+        return out
 
     def extractive(self, query: str, hits: list[Hit], n: int = 3) -> list[dict]:
         q = set(tokenize(query))
@@ -261,9 +292,14 @@ class RAG:
                 except Exception as e:  # noqa: BLE001  slow / down → extractive
                     gen = f"extractive (llm unavailable: {type(e).__name__})"
             if not recs:
-                recs = self.extractive(query, hits)
-                if gen.startswith("ollama"):
-                    gen += " → extractive (no verified lines)"
+                if gen.startswith("ollama") and conf < self.extractive_threshold:
+                    # the LLM ran but nothing survived verification and retrieval is not strong enough to trust
+                    # raw extracts → refuse rather than guess
+                    recs, gen = [], gen + " → verifier dropped all lines; below extractive threshold"
+                else:
+                    recs = self.extractive(query, hits)
+                    if gen.startswith("ollama"):
+                        gen += " → extractive (no verified lines)"
             ans.recommendations, ans.rejected, ans.generator = recs, rejected, gen
             ans.status = "grounded" if gen.startswith("ollama") and "extractive" not in gen else "extractive"
             if not recs:

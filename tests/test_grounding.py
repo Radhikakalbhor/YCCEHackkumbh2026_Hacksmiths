@@ -53,3 +53,20 @@ def test_refusal_and_extractive_fallback_on_real_index():
     retrieved = {(s["doc_id"], p) for s in on.sources for p in range(s["page"], s["page_end"] + 1)}
     for r in on.recommendations:
         assert r["citations"] and all(tuple(c) in retrieved for c in r["citations"])
+
+
+@pytest.mark.skipif(not (INDEX_DIR / "index_meta.json").exists(), reason="run backend.rag.index first")
+def test_verifier_drops_all_lines_refuses_below_extractive_threshold(monkeypatch):
+    from backend.rag import engine
+    from backend.rag.engine import RAG
+
+    rag = RAG()
+    monkeypatch.setattr(rag, "_ollama", lambda q, hits, t: "- Build a spaceport on the aquifer [nosuchdoc, p.1]")
+    state = State(district="Nagpur", stage_category="Over-exploited", stage_pct=105, season="pre-monsoon")
+    rag.extractive_threshold = 2.0            # confidence can never reach it → must refuse
+    a = rag.answer(state)
+    assert a.status == "no_grounded_recommendation" and a.rejected
+    rag.extractive_threshold = 0.0            # strong retrieval → extractive with valid citations
+    b = rag.answer(state)
+    assert b.status == "extractive" and all(r["citations"] for r in b.recommendations)
+    assert engine.RERANK_N <= 12
