@@ -12,6 +12,26 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
   skill is 0.07 at 7 days, 0.22 at 1 month and 0.41 at 6 months. Only persistence, seasonal mean and XGBoost are
   trained for this target.
 
+## QC and alerts
+- **Sensor drift is the weakest QC class.** On held-out fault types (synthetic), SENSOR_DRIFT precision is 0.55
+  and recall 0.37 (0.43 on detectable offsets ≥ 0.1 m). Step offsets and the slow start of exponential drifts
+  mostly read as NORMAL. A neighbour-divergence gate was tried and removed because it raised more false drifts
+  than true ones.
+- **Uncorroborated depletion becomes SENSOR_DRIFT by design.** A single station with no neighbours and no rainfall
+  can never escalate to TRUE_DEPLETION.
+- **First-year false alarms.** Until a station has a year of validated history, the decline trigger uses absolute
+  thresholds, so normal pre-monsoon pumping drawdown can raise Watch/Warning alerts. This is most of the remaining
+  false crises in the ablation (`EVAL_REPORT.md` §1).
+- **Stage of extraction is a proxy** (rolling 12-month decline/recharge ratio), not the GEC assessment. It is
+  labelled as a proxy in the API, the UI and the PDF briefs.
+
+## Integrations
+- **Bhashini untested against the live API** (no credentials on this machine). The client follows the ULCA
+  pipeline API, with a 3 s timeout. Marathi and Hindi alert templates work offline; free text falls back to English
+  with an "offline mode" tag.
+- **Map tiles need internet.** Station markers, clustering and the risk layer still render offline. There is no
+  soil layer data (the NBSS layer is not loaded), so that toggle only shows a notice.
+
 ## Data
 - **No ET, temperature, soil, land-use or demand data.** The feature builder uses `et_mm` and `temp_c` columns, and
   `static` layers, when they are supplied, but none exist in the synthetic training data.

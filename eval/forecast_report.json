@@ -222,7 +222,7 @@
     },
     "random_forest": {
       "7d": 0.7136972492466555,
-      "1m": 1.2148068244514612,
+      "1m": 1.214806824451461,
       "6m": 1.7177740969438888
     },
     "gru": {
@@ -309,7 +309,7 @@
       }
     }
   },
-  "train_seconds": 94.6,
+  "train_seconds": 95.4,
   "exports": {
     "gru": {
       "torch_export": "C:\\Users\\ghosh\\Desktop\\neersetu\\models\\forecast\\gru.pt2",
