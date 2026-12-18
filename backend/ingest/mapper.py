@@ -19,10 +19,11 @@ import pandas as pd
 
 SYNONYMS: dict[str, list[str]] = {
     "timestamp": ["timestamp", "datetime", "date_time", "time_stamp", "ts", "observation_time", "obs_time",
-                  "data_time", "reading_time", "recorded_at", "measured_at", "time", "date", "dt", "epoch"],
+                  "data_time", "reading_time", "recorded_at", "measured_at", "time", "date", "dt", "epoch", "when",
+                  "sampled_at", "observed_at", "logged_at"],
     "water_level": ["water_level", "waterlevel", "wl", "level", "gwl", "depth_to_water", "dtw", "depth",
                     "water_depth", "mbgl", "bgl", "swl", "static_water_level", "groundwater_level", "gw_level",
-                    "head", "piezometric", "value", "reading", "measurement", "stage"],
+                    "head", "piezometric", "value", "reading", "measurement", "stage", "lvl", "wtd", "gw_depth"],
     "station_id": ["station_id", "stationid", "station", "station_code", "site_id", "site", "well_id", "well",
                    "dwlr_id", "sensor_id", "device_id", "id", "code", "location_id", "station_name", "name"],
     "lat": ["lat", "latitude", "y", "lat_dd"],
@@ -87,6 +88,8 @@ def map_columns(df: pd.DataFrame, overrides: dict[str, str] | None = None) -> di
             out[canon] = overrides[canon]
             continue
         c = _match(cols, canon, taken)
+        if canon == "timestamp" and c is None:
+            c = _timestamp_by_content(df, [k for k in cols if k not in taken])
         if canon == "water_level" and c is None:
             # fallback: the numeric column with most distinct values not otherwise mapped
             num = [k for k in cols if k not in taken and pd.to_numeric(df[k], errors="coerce").notna().mean() > 0.8]
@@ -101,6 +104,19 @@ def map_columns(df: pd.DataFrame, overrides: dict[str, str] | None = None) -> di
         if dcol and tcol:
             out["timestamp"], out["time_part"] = dcol, tcol
     return out
+
+
+def _timestamp_by_content(df: pd.DataFrame, cols: list[str]) -> str | None:
+    """Fallback: the column whose values parse as datetimes (non-numeric strings) for > 90% of a sample."""
+    best, score = None, 0.9
+    for c in cols:
+        s = df[c].dropna().astype(str).head(200)
+        if s.empty or pd.to_numeric(s, errors="coerce").notna().mean() > 0.5:
+            continue
+        ok = max(pd.to_datetime(s, errors="coerce", format="mixed", dayfirst=d).notna().mean() for d in (True, False))
+        if ok > score:
+            best, score = c, ok
+    return best
 
 
 def parse_timestamps(s: pd.Series, date_part: pd.Series | None = None) -> tuple[pd.Series, str]:

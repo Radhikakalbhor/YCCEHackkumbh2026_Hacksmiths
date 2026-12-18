@@ -55,7 +55,7 @@ def test_service_and_api(tmp_path, monkeypatch, synth):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "api.db")
     from fastapi.testclient import TestClient
     import backend.api.main as m
-    m._conn = None
+    m.preload(with_rag=False, with_forecast=False)            # ingestion-only check; e2e test covers the rest
     client = TestClient(m.app)
     csv = synth.rename(columns={"water_level": "WL (m bgl)"}).to_csv(index=False).encode()
     r = client.post("/upload", files={"file": ("obs.csv", csv, "text/csv")})
@@ -65,8 +65,9 @@ def test_service_and_api(tmp_path, monkeypatch, synth):
     with client.websocket_connect("/ws/stream") as ws:
         ws.send_text(json.dumps({"timestamp": "2030-01-01T06:00:00Z", "water_level": 5.6, "station": "NEW"}))
         assert ws.receive_json()["ok"]
-    assert len(client.get("/stations").json()) == 3
+    assert client.get("/stations").status_code == 401                        # read APIs need a JWT
     c = db.connect(tmp_path / "api.db")
+    assert c.execute("SELECT COUNT(*) FROM stations").fetchone()[0] == 3
     assert c.execute("SELECT COUNT(*) FROM readings_raw").fetchone()[0] == len(synth) + 2
 
 

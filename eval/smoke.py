@@ -26,6 +26,8 @@ def main() -> int:
         csv = ds.assign(ts=ds.timestamp.dt.strftime("%d-%m-%Y %H:%M"), wl_cm=ds.water_level * 100).rename(
             columns={"station_id": "Well ID", "lat": "Latitude", "lon": "Longitude", "rainfall_mm": "Rain"})[
             ["Well ID", "ts", "wl_cm", "Latitude", "Longitude", "Rain"]].to_csv(index=False).encode()
+        m.STATE.update({"conn": None, "orch": None})
+        m.preload(with_rag=False, with_forecast=False)
         client = TestClient(m.app)
         r = client.post("/upload", files={"file": ("judge_file.csv", csv, "text/csv")})
         checks["upload"] = r.status_code == 200 and r.json()["rows"] == len(ds)

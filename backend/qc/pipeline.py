@@ -97,6 +97,12 @@ def _station_frames(conn, sids: list[str]) -> dict[str, pd.DataFrame]:
 
 def process_batch(conn, norm: pd.DataFrame) -> list[dict]:
     touched = sorted(norm["station_id"].astype(str).unique())
+    results, nbrs = stage_layers(conn, touched)
+    return stage_classify(conn, results, nbrs, touched)
+
+
+def stage_layers(conn, touched: list[str]) -> tuple[dict, dict]:
+    """Pipeline step 2: L1/L2/L3 for touched stations and their neighbors (from immutable raw readings)."""
     st = pd.read_sql_query("SELECT station_id, lat, lon, level_kind, cadence_s FROM stations", conn)
     coords = {r.station_id: (r.lat, r.lon) for r in st.itertuples()}
     nbrs = neighbor_map(coords)
@@ -110,6 +116,11 @@ def process_batch(conn, norm: pd.DataFrame) -> list[dict]:
         kind = meta.at[s, "level_kind"] if s in meta.index and meta.at[s, "level_kind"] else "depth"
         cad = int(meta.at[s, "cadence_s"]) if s in meta.index and pd.notna(meta.at[s, "cadence_s"]) else None
         results[s] = engine.run_layers(g, cadence_s=cad, level_kind=kind)
+    return results, nbrs
+
+
+def stage_classify(conn, results: dict, nbrs: dict, touched: list[str]) -> list[dict]:
+    """Pipeline step 3: evidence fusion + discriminator + causal repair → readings_clean / qc_events."""
     analyzed = analyze(results, nbrs, stations=[s for s in touched if s in results])
     events: list[dict] = []
     for sid, a in analyzed.items():
