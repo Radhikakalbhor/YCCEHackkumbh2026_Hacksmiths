@@ -17,3 +17,5 @@ data/policy_docs/*.pdf
 .env
 .env.*
 !.env.example
+datasets/
+data/weather_cache/

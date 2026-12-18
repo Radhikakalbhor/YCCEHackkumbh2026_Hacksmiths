@@ -24,6 +24,9 @@ switch ($Task) {
     }
     "rag-fetch" { & $Py -m backend.rag.fetch }
     "rag-index" { & $Py -m backend.rag.index }
-    default     { Write-Host "tasks: setup run frontend train eval test smoke rag-fetch rag-index" }
+    "weather-backfill" { & $Py -m backend.weather.jobs backfill @($args) }
+    "weather-refresh"  { & $Py -m backend.weather.jobs refresh }
+    "weather-analytics" { & $Py -m backend.weather.analytics }
+    default     { Write-Host "tasks: setup run frontend train eval test smoke rag-fetch rag-index weather-backfill weather-refresh weather-analytics" }
 }
 exit $LASTEXITCODE

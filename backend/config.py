@@ -65,3 +65,21 @@ SEASONAL_MIN_YEARS_CONFIDENT = 5     # forecasts / anomaly alerts need this many
 # Long-term decline categories (m/yr deepening) ≈ CGWB decadal-fluctuation bins of 2 m and 4 m per decade.
 SEASONAL_RISK_SLOPE_M_PER_YR = {"Moderate": 0.1, "High": 0.2, "Critical": 0.4}
 SEASONAL_TREND_P = 0.1               # Mann-Kendall significance for a trend to count
+
+# ---------------------------------------------------------------- weather intelligence (all values configurable)
+WEATHER = {
+    "cell_deg": 0.25,                      # station -> grid cell snapping
+    "cycle": ["pre", "post"],              # seasons whose inter-survey intervals drive level change
+    "history_start": int(os.environ.get("NEERSETU_WEATHER_START", 2015)),   # covers Atal 2015-2022 + Vidarbha
+    "normals_baseline": (1991, 2020),      # WMO standard period, from IMD gridded data
+    "normals_min_years": 10,               # fewer years -> low_confidence
+    "dry_day_mm": 2.5,                     # rain < this = dry day (IMD rainy-day threshold)
+    "heat_day_c": 40.0,                    # Tmax >= this = heat day
+    "deficit_pct": -20.0,                  # seasonal rainfall <= normal - 20% = "deficient" (IMD category boundary)
+    "large_deficit_pct": -60.0,
+    "dry_spell_days": (15, 21, 30),        # consecutive dry days -> Watch / Warning / Critical (outside monsoon x2)
+    "stale_days": 10,                      # observed weather older than this -> weather alerts suppressed
+    "forecast_stale_hours": 36,
+    "min_n_corr": 5,                       # correlations with n < this are reported as insufficient
+    "archive_pause_s": 65.0,               # 1 cell/request ~83 weighted calls -> stay < 5,000/h
+}

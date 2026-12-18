@@ -436,7 +436,10 @@ def connect(dsn: str | Path | None = None) -> PgConnection:
 
 
 def init_db(conn: PgConnection) -> None:
+    from backend.weather.store import WEATHER_DDL
+
     conn.executescript(ddl("postgres"))
+    conn.executescript(WEATHER_DDL)          # additive weather tables (also alembic 0003)
     conn.commit()
 
 

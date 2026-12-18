@@ -626,3 +626,9 @@ async def dataset_atal_levels(source_row: int | None = None, year: int | None = 
         params.append(min(max(limit, 1), 10000))
         return pd.read_sql_query(sql, cn, params=tuple(params))
     return _records(await _db(q))
+
+
+# ------------------------------------------------------------------ weather intelligence (precomputed reads only)
+from backend.api.weather_api import build as _weather_router  # noqa: E402
+
+app.include_router(_weather_router(need, claims, _db, _records))

@@ -14,7 +14,7 @@ def _isolated_pg_schema(monkeypatch, request):
         return
     db_tests = {
         "test_db.py", "test_alerts.py", "test_governance.py", "test_ingest.py",
-        "test_seasonal.py", "test_translation.py",
+        "test_seasonal.py", "test_translation.py", "test_weather.py",
     }   # test_e2e_pipeline.py isolates its own schema in its module-scoped fixture
     if request.path.name not in db_tests:
         yield
