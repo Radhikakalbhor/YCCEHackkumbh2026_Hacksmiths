@@ -38,7 +38,8 @@ class AlertConfig:
     monsoon_months: tuple = (6, 7, 8, 9, 10)
     monsoon_decline_mult: float = 2.0
     surge_m_per_day: float = 0.3           # |daily change| above this during monsoon = surge day
-    min_history_days: int = 90
+    min_history_days: int = 365            # depth percentiles need a full seasonal cycle
+    seasonal_history_days: int = 365       # decline becomes seasonal-anomaly based after one year
     stage_map: dict = field(default_factory=lambda: {"Semi-critical": 1, "Critical": 2, "Over-exploited": 3})
 
 
@@ -64,7 +65,9 @@ def validated_daily(clean: pd.DataFrame, level_kind: str = "depth") -> pd.DataFr
     if v.empty:
         return pd.DataFrame(columns=["depth", "depletion"])
     d = v.set_index("ts").resample("1D").agg({"value_raw_m": "mean"}).rename(columns={"value_raw_m": "depth"})
-    d["depletion"] = v.set_index("ts")["label"].eq("TRUE_DEPLETION").resample("1D").sum().reindex(d.index).fillna(0)
+    lab = v.set_index("ts")["label"]
+    d["depletion"] = lab.eq("TRUE_DEPLETION").resample("1D").sum().reindex(d.index).fillna(0)
+    d["n_valid"] = lab.resample("1D").size().reindex(d.index).fillna(0)
     return d.dropna(subset=["depth"])
 
 
@@ -93,7 +96,7 @@ class AlertEngine:
     # ------------------------------------------------------------------ thresholds
     def _depth_thresholds(self, hist: pd.Series, day: pd.Timestamp) -> tuple | None:
         """Monsoon-aware: percentiles of the station's own history within ±30 days of this day-of-year."""
-        if len(hist) < self.cfg.min_history_days:
+        if len(hist) < 30 or (day - hist.index.min()).days < self.cfg.min_history_days:
             return None
         dd = np.abs(hist.index.dayofyear.to_numpy() - day.dayofyear)
         h = hist[np.minimum(dd, 365 - dd) <= 30]
@@ -133,6 +136,15 @@ class AlertEngine:
             thr = self._depth_thresholds(hist, day)
             mult = cfg.monsoon_decline_mult if monsoon else 1.0
             dec_thr = tuple(t * mult for t in cfg.decline_m_per_day)
+            # seasonal-anomaly decline: with >= 1 year of history, a decline only counts beyond what this station
+            # normally does at this time of year (P90 of its own same-season 30-day slopes)
+            hs = slope[(slope.index < day - pd.Timedelta(days=30))].dropna()
+            if len(hs) and (day - hs.index.min()).days >= cfg.seasonal_history_days:
+                dd = np.abs(hs.index.dayofyear.to_numpy() - day.dayofyear)
+                same = hs[np.minimum(dd, 365 - dd) <= 30]
+                if len(same) >= 20:
+                    base = max(0.0, float(np.percentile(same, 90)))
+                    dec_thr = tuple(base + t for t in dec_thr)
             levels = {}
             if thr is not None:
                 band = cfg.depth_band_frac * max(thr[1] - thr[0], 0.05)
@@ -145,7 +157,11 @@ class AlertEngine:
                                                  cfg.decline_band_frac * dec_thr[0]),
                                      {"slope_cm_per_day": round(float(s) * 100, 2), "monsoon": monsoon})
             dep = int(daily.at[day, "depletion"]) if "depletion" in daily else 0
-            if dep:
+            nv = int(daily.at[day, "n_valid"]) if "n_valid" in daily else max(dep, 1)
+            # depletion alert needs the discriminator AND the validated water level to agree: most of the day's
+            # readings confirmed TRUE_DEPLETION and the 30-day slope actually deepening
+            deepening = s is not None and np.isfinite(s) and s > cfg.decline_m_per_day[0]
+            if dep and dep >= 0.5 * nv and deepening:
                 sev = 3 if (s is not None and np.isfinite(s) and s >= dec_thr[2]) else 2
                 levels["depletion"] = (sev, {"confirmed_depletion_readings": dep})
             elif self._active(st, "depletion"):

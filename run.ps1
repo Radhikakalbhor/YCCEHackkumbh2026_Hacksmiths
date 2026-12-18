@@ -13,7 +13,7 @@ switch ($Task) {
     "run"       { & $Py -m uvicorn backend.api.main:app --host 0.0.0.0 --port 8000 }
     "frontend"  { Push-Location frontend; npm install; npm run dev; Pop-Location }
     "train"     { & $Py -m backend.qc.train; & $Py -m backend.forecast.train }
-    "eval"      { & $Py -m eval.eval_qc; & $Py -m eval.eval_forecast }
+    "eval"      { & $Py -W ignore -m eval.run_all @($args); exit $LASTEXITCODE }
     "test"      { & $Py -m pytest -q tests }
     "smoke"     {
         $fail = 0

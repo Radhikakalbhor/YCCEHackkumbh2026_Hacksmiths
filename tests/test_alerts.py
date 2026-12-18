@@ -42,10 +42,10 @@ def test_sensor_faults_and_provisional_never_alert(conn):
 
 
 def test_persistence_dedup_escalation_hysteresis_cooldown(conn):
-    d = _base(500)
-    d[400:430] += np.linspace(0, 6, 30)                  # sustained real decline
-    d[430:460] = d[429]                                  # hold deep
-    d[460:] = _base(500)[460:]                           # recover
+    d = _base(560)
+    d[400:460] += 0.0006 * np.arange(60) ** 2            # accelerating real decline (0 → ~7 cm/day)
+    d[460:490] = d[459]                                  # hold deep
+    d[490:] = _base(560)[490:]                           # recover
     eng = AlertEngine(conn, AlertConfig(persistence_days=3, cooldown_days=10))
     ev = eng.process("S", validated_daily(_clean(d)))
     al = _alerts(conn)
