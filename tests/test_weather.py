@@ -103,3 +103,130 @@ def test_dry_run_and_indicators_definitions():
     assert I.dry_run_ending(r, pd.Timestamp("2024-06-05")) == 4
     assert I.dry_run_ending(r, pd.Timestamp("2024-06-09")) is None             # no value that day -> unknown
     assert all(k in I.DEFINITIONS for k in ("rain_7d_mm", "consecutive_dry_days", "season_rain_deficit_pct"))
+
+
+# ------------------------------------------------------------------ phase 2-4: analytics, forecasting, alerts
+def test_spearman_insufficient_and_stress_rules_are_proxies():
+    from backend.weather import analytics as WA
+    r = WA.spearman([1, 2, 3, 4], [2, 1, 4, 3])
+    assert r["status"].startswith("insufficient") and r["rho"] is None and r["n"] == 4 and "causation" in r["note"]
+    ok = WA.spearman(range(12), [x * 2 + (x % 3) for x in range(12)])
+    assert ok["status"] == "ok" and ok["rho"] > 0.9 and ok["ci90"][0] <= ok["rho"] <= ok["ci90"][1]
+    m = WA.stress_modifier({"rain_post_anom_pct": -35.0, "heat_days_pre": 40.0, "heat_days_normal": 30.0,
+                            "summer_deepening_m": 0.8, "monsoon_rise_m": -0.2, "year": 2024})
+    assert m["modifier"] == "elevated" and m["rules_fired"] == ["R1_low_rain_high_heat_declining"]
+    assert "PROXY" in m["label"] and len(m["evidence"]) == 4
+    g = WA.stress_modifier({"rain_post_anom_pct": 12.0, "heat_days_pre": 10.0, "heat_days_normal": 30.0,
+                            "summer_deepening_m": -0.1, "monsoon_rise_m": 1.5})
+    assert g["modifier"] == "improving"
+
+
+def test_seasonal_weather_features_have_no_leakage():
+    from backend.forecast import seasonal as sfc
+    rng = np.random.default_rng(1)
+    rows, wrows = [], []
+    for s in range(30):
+        for y in range(2015, 2023):
+            for sea, off in (("pre", 2.0), ("post", 0.0)):
+                rows.append({"station_id": f"s{s}", "year": y, "season": sea, "usable": True,
+                             "value_clean_m": 10 + off + rng.normal()})
+                wrows.append({"station_id": f"s{s}", "year": y, "season": sea, "rain_mm": rng.uniform(0, 900),
+                              "rain_anom_pct": rng.normal(0, 20), "tmax_c": 35 + rng.normal(), "rain_normal_mm": 700.0})
+    pn = sfc.panel(pd.DataFrame(rows), pd.DataFrame(wrows))
+    A, P, Wd = pn["A"], pn["P"], pn["W"]
+    for h in (1, P):
+        t = A.shape[1] - 1
+        f0 = sfc.features_at(A, t, h, P, Wd)
+        assert f0.shape[1] == len(sfc.FEATURES) + len(sfc.WEATHER_FEATURES)
+        W2 = {k: v.copy() for k, v in Wd.items()}
+        for k in ("rain_mm", "rain_anom_pct", "tmax_c"):
+            W2[k][:, t - h + 1:] = 9999.0                    # actual weather after the origin must not matter
+        assert np.allclose(f0, sfc.features_at(A, t, h, P, W2), equal_nan=True)
+    ev_off, ev_on = sfc.evaluate(pn, 1, use_weather=False), sfc.evaluate(pn, 1, use_weather=True)
+    assert ev_off["n_test"] == ev_on["n_test"] and ev_on["weather_features"] and not ev_off["weather_features"]
+    assert "forecast_features_on" in config.WEATHER and config.WEATHER["forecast_features_on"] == []   # off by default
+
+
+def test_daily_weather_columns_never_use_future_values():
+    from backend.forecast.data import HORIZONS, temporal_split
+    from backend.forecast.features import FeatureBuilder, feature_columns
+    d = pd.date_range("2022-01-01", periods=800, freq="D", tz="UTC")
+    rng = np.random.default_rng(2)
+    p = pd.DataFrame({"date": d, "station_id": "s1", "depth": 10 + np.sin(np.arange(800) / 58) + rng.normal(0, .05, 800),
+                      "rainfall_mm": rng.gamma(0.5, 8, 800), "temp_c": 30 + rng.normal(0, 3, 800),
+                      "et_mm": 4 + rng.normal(0, 1, 800)})
+    split = temporal_split(p.date, 30)
+    fb = FeatureBuilder(HORIZONS).fit(p, split.train_end)
+    t = split.dev_start
+    p2 = p.copy()
+    p2.loc[p2.date > t, ["rainfall_mm", "temp_c", "et_mm"]] = 999.0
+    a, _ = fb.transform(p)
+    b, _ = fb.transform(p2)
+    cols = feature_columns(a)
+    assert any(c.startswith(("temp_c", "et_mm")) for c in cols)
+    pd.testing.assert_frame_equal(a[a.date == t][cols].reset_index(drop=True), b[b.date == t][cols].reset_index(drop=True))
+
+
+def _alert_inputs():
+    days = pd.date_range("2024-06-01", "2024-08-31", freq="D")
+    depth = pd.Series(10 + np.arange(len(days)) * 0.001, index=days)
+    rain = pd.Series(np.where(days < pd.Timestamp("2024-07-01"), 20.0, 0.0), index=days)   # dry from July
+    tmax = pd.Series(33.0, index=days)
+    return depth, rain, tmax
+
+
+def test_weather_alert_raises_with_evidence_and_separate_state():
+    from backend.alerts.engine import AlertEngine
+    from backend.alerts import weather as WAl
+    c = _conn()
+    c.execute("INSERT INTO alert_state(station_id, state, updated_at) VALUES ('V1', '{\"orig\": true}', 't')")
+    depth, rain, tmax = _alert_inputs()
+    ev, sup = WAl.process_station(AlertEngine(c), "V1", depth, rain, tmax, pd.DataFrame(columns=[
+        "year", "season", "variable", "stat", "value"]), pd.DataFrame(columns=["season", "variable", "stat", "value",
+                                                                             "low_confidence"]), "X", {"rain_mm": FIX})
+    dry = [e for e in ev if e["trigger"] == "weather_dry_spell"]
+    assert dry and dry[0]["action"] == "raised" and dry[0]["info"]["proxy"].startswith("proxy")
+    assert max(e["info"]["dry_days"] for e in dry) >= 15 and dry[0]["data_category"].startswith("observed")
+    a = pd.read_sql_query("SELECT alert_type, message, status FROM alerts", c)
+    assert set(a.alert_type) == {"weather_dry_spell"} and json.loads(a.message.iloc[0])["template"] == "alert.weather_dry_spell"
+    st = dict(c.execute("SELECT station_id, state FROM alert_state").fetchall())
+    assert json.loads(st["V1"]) == {"orig": True} and "weather::V1" in st          # station state untouched
+    from backend.i18n.translate import Translator
+    msg = json.loads(a.message.iloc[0])
+    assert "proxy" in Translator(c).render_alert(msg["template"], msg["params"], "en")["text"]
+
+
+def test_weather_alert_suppressed_when_weather_missing_or_stale():
+    from backend.alerts.engine import AlertEngine
+    from backend.alerts import weather as WAl
+    c = _conn()
+    depth, rain, tmax = _alert_inputs()
+    rain = rain[rain.index < "2024-07-05"]                                   # weather stops; groundwater continues
+    tmax = tmax.iloc[:0]
+    ev, sup = WAl.process_station(AlertEngine(c), "V9", depth, rain, tmax, pd.DataFrame(columns=[
+        "year", "season", "variable", "stat", "value"]), pd.DataFrame(columns=["season", "variable", "stat", "value",
+                                                                             "low_confidence"]), "X", {})
+    assert not [e for e in ev if e["action"] == "raised" and e["info"].get("dry_days", 0) > 14]
+    assert sup["rain missing or stale"]["count"] > 40 and sup["temperature missing or stale"]["count"] == len(depth)
+    assert c.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 0
+
+
+def test_analytics_exclude_test_stations_and_never_upsample():
+    from backend.weather import analytics as WA
+    c = _conn()
+    _stations(c)
+    C.assign(c)
+    now = db.now_iso()
+    ts = pd.date_range("2023-04-01", "2023-11-30", freq="6h", tz="UTC")
+    for sid in ("V1", "R31337_0_S0"):
+        for i, t in enumerate(ts[::8]):                                       # one reading per 2 days (sparse)
+            c.execute("INSERT INTO readings_clean(station_id, ts, value_raw_m, value_clean_m, label, provisional, "
+                      "repaired, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (sid, t.isoformat(), 12.0 - i * 0.01, 12.0 - i * 0.01, "NORMAL", False, False, now))
+    c.commit()
+    L = WA.load(c)
+    assert "R31337_0_S0" not in L["daily"] and set(L["daily"]) == {"V1"}
+    s = L["daily"]["V1"]
+    assert len(s) == len(ts[::8])                                            # one value per real reading day, no fill
+    lv = WA.season_levels(L["daily"])
+    assert set(lv.season) <= {"pre", "post"} and (lv.n_days >= WA.MIN_WINDOW_DAYS).all() and len(lv) <= 2

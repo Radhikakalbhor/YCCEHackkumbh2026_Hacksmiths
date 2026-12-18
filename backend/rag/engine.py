@@ -44,6 +44,11 @@ class State:
     season: str | None = None                    # pre-monsoon / monsoon / post-monsoon
     severity: str | None = None                  # Watch / Warning / Critical
     risk_level: str | None = None
+    # weather fields (proxy indicators from precomputed weather tables; never official drought assessments)
+    rain_deficit_pct: float | None = None        # inter-survey interval rainfall vs 1991-2020 normal, %
+    dry_spell_days: int | None = None
+    heat_days_7d: int | None = None
+    weather_stress: str | None = None            # elevated / watch / neutral / improving
 
 
 def build_query(s: State) -> tuple[str, dict]:
@@ -82,6 +87,17 @@ def build_query(s: State) -> tuple[str, dict]:
         if s.severity.lower() == "critical":
             want["severity"].add("critical")
             want["interventions"].add("drought_response")
+    if s.rain_deficit_pct is not None and s.rain_deficit_pct <= -20:
+        parts.append("rainfall deficit, drought contingency planning and drinking water source protection")
+        want["interventions"] |= {"drought_response", "drinking_water_protection"}
+    if s.dry_spell_days is not None and s.dry_spell_days >= 15:
+        parts.append("prolonged dry spell, protective irrigation and water conservation")
+        want["interventions"].add("demand_management")
+    if s.heat_days_7d is not None and s.heat_days_7d >= 3:
+        parts.append("heat stress, summer drinking water demand and evaporation losses")
+    if s.weather_stress == "elevated":
+        want["severity"].add("elevated")
+        want["interventions"] |= {"recharge_structures", "demand_management"}
     if s.risk_level in ("High", "Critical"):
         want["severity"].add("critical")
     return ". ".join(parts) + ".", {k: sorted(v) for k, v in want.items()}

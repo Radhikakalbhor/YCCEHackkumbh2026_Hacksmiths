@@ -421,6 +421,9 @@ class Orchestrator:
                        slope_30d_m_per_day=(0.02 if (a["slope_30d"] or 0) > 0.01 else None),   # discretised
                        trend_m_per_year=(0.2 if (a["trend_m_per_year"] or 0) > 0.1 else None),
                        season=season_of(last_day.month), risk_level=a["risk"].level)
+            from backend.weather.rag_state import weather_fields
+            for k, v in weather_fields(self.conn, s).items():       # weather proxies, if precomputed
+                setattr(st, k, v)
             from backend.rag.engine import build_query
             key = build_query(st)[0]
             if key not in self.s.rag_cache:
