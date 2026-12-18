@@ -88,9 +88,10 @@ def process_all(conn, clean: pd.DataFrame, analytics: dict[str, dict]) -> list[d
                 sev, info, ts = cur[trig]
                 msg = json.dumps({"template": f"alert.{trig}", "params": {"station_id": sid, "severity": sev, **info}})
                 if prev is None:
-                    cid = conn.execute("INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, "
-                                       "created_at) VALUES (?,?,?,?,?, 'OPEN', ?)",
-                                       (sid, ts, trig, sev, msg, now)).lastrowid
+                    cid = int(conn.execute(
+                        "INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at)"
+                        " VALUES (%s,%s,%s,%s,%s, 'OPEN', %s) RETURNING id",
+                        (sid, ts, trig, sev, msg, now)).fetchone()[0])
                     events.append(_ev(sid, trig, sev, "raised", cid, ts, info))
                 elif prev[1] != sev:
                     conn.execute("UPDATE alerts SET severity=?, message=?, ts=? WHERE id=?", (sev, msg, ts, prev[0]))

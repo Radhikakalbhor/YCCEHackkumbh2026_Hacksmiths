@@ -4,7 +4,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
+SUPABASE_PUBLISHABLE_KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
+SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", "")
+SUPABASE_JWKS_URL = os.environ.get("SUPABASE_JWKS_URL", "")
 DB_PATH = Path(os.environ.get("NEERSETU_DB", ROOT / "data" / "processed" / "neersetu.db"))
 MODELS_DIR = Path(os.environ.get("NEERSETU_MODELS", ROOT / "models"))
 RAW_DIR = ROOT / "data" / "raw"

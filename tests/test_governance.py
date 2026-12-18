@@ -18,8 +18,10 @@ def _seed(c):
     depth = np.r_[10 + 0.03 * np.arange(60), 11.8 - 0.02 * np.arange(60)]
     db.upsert_clean(c, [{"station_id": "ST1", "ts": t.isoformat(), "value_raw_m": float(v), "value_clean_m": float(v),
                          "label": "NORMAL", "provisional": False, "confidence": 0.99} for t, v in zip(ts, depth)])
-    aid = c.execute("INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at) VALUES "
-                    "('ST1', ?, 'decline', 'Warning', '{}', 'OPEN', ?)", (ts[50].isoformat(), db.now_iso())).lastrowid
+    aid = int(c.execute(
+        "INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at) VALUES "
+        "('ST1', %s, 'decline', 'Warning', '{}', 'OPEN', %s) RETURNING id",
+        (ts[50].isoformat(), db.now_iso())).fetchone()[0])
     return ids, tok, aid, ts
 
 

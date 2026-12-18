@@ -222,9 +222,10 @@ class AlertEngine:
         msg = json.dumps({"template": f"alert.{trig}", "params": {"station_id": sid, "severity": severity, **info}})
         ts = day.isoformat()
         if action == "raised" or t["alert_id"] is None:
-            cur = self.conn.execute("INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at)"
-                                    " VALUES (?,?,?,?,?, 'OPEN', ?)", (sid, ts, trig, severity, msg, db.now_iso()))
-            t["alert_id"] = cur.lastrowid
+            t["alert_id"] = int(self.conn.execute(
+                "INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at)"
+                " VALUES (%s,%s,%s,%s,%s, 'OPEN', %s) RETURNING id",
+                (sid, ts, trig, severity, msg, db.now_iso())).fetchone()[0])
         elif action == "cleared":
             self.conn.execute("UPDATE alerts SET status='CLEARED', message=? WHERE id=?", (msg, t["alert_id"]))
         else:                                       # dedup: escalation/de-escalation updates the open alert

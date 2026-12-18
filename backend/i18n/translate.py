@@ -145,8 +145,12 @@ class Translator:
             if restored is None:
                 raise ValueError("protected span lost in translation")
             if self.conn is not None:
-                self.conn.execute("INSERT OR REPLACE INTO translation_cache(key, lang, src, dst, created_at) "
-                                  "VALUES (?,?,?,?,?)", (key, lang, text, restored, db.now_iso()))
+                self.conn.execute(
+                    "INSERT INTO translation_cache(key, lang, src, dst, created_at) VALUES (%s,%s,%s,%s,%s) "
+                    "ON CONFLICT(key) DO UPDATE SET lang=EXCLUDED.lang, src=EXCLUDED.src, dst=EXCLUDED.dst, "
+                    "created_at=EXCLUDED.created_at",
+                    (key, lang, text, restored, db.now_iso()),
+                )
             return {"text": restored, "lang": lang, "mode": "bhashini", "offline_mode": False,
                     "latency_ms": round((time.perf_counter() - t0) * 1000)}
         except Exception as e:  # noqa: BLE001  any failure → offline English

@@ -17,14 +17,33 @@ from backend.rag.index import INDEX_DIR
 def app_client(tmp_path_factory):
     import backend.api.main as m
 
+    import os
+    import uuid
+
     p = tmp_path_factory.mktemp("e2e") / "e2e.db"
-    old = config.DB_PATH
+    old, old_schema = config.DB_PATH, os.environ.get("NEERSETU_PG_SCHEMA")
     config.DB_PATH = p
+    schema = f"test_{uuid.uuid4().hex[:12]}"       # module-scoped: must isolate itself (conftest is per-test)
+    if config.DATABASE_URL:
+        os.environ["NEERSETU_PG_SCHEMA"] = schema
     m.STATE.update({"conn": None, "orch": None})
     m.preload(with_rag=(INDEX_DIR / "index_meta.json").exists(), with_forecast=True)
-    with TestClient(m.app) as client:
-        yield m, client
-    config.DB_PATH = old
+    try:
+        with TestClient(m.app) as client:
+            yield m, client
+    finally:
+        config.DB_PATH = old
+        if m.STATE.get("conn") is not None:
+            m.STATE["conn"].close()
+        m.STATE.update({"conn": None, "orch": None})
+        if old_schema is None:
+            os.environ.pop("NEERSETU_PG_SCHEMA", None)
+        else:
+            os.environ["NEERSETU_PG_SCHEMA"] = old_schema
+        if config.DATABASE_URL:
+            import psycopg
+            with psycopg.connect(config.DATABASE_URL, autocommit=True) as cn:
+                cn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
 
 def _unseen_file(seed=31337):

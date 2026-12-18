@@ -106,10 +106,11 @@ def create_user(conn, username: str, role: str, password: str) -> int:
         raise ValueError(f"role must be one of {ROLES}")
     if len(password) < 8:
         raise ValueError("password must be >= 8 characters")
-    cur = conn.execute("INSERT INTO users(username, role, password_hash, created_at) VALUES (?,?,?,?)",
-                       (username, role, hash_password(password), db.now_iso()))
-    db.audit(conn, "user_created", actor="system", entity="users", entity_id=str(cur.lastrowid), details={"role": role})
-    return int(cur.lastrowid)
+    uid = int(conn.execute(
+        "INSERT INTO users(username, role, password_hash, created_at) VALUES (%s,%s,%s,%s) RETURNING id",
+        (username, role, hash_password(password), db.now_iso())).fetchone()[0])
+    db.audit(conn, "user_created", actor="system", entity="users", entity_id=str(uid), details={"role": role})
+    return uid
 
 
 def login(conn, username: str, password: str) -> str:

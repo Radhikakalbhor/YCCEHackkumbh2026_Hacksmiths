@@ -55,11 +55,12 @@ def open_ticket(conn, alert_id: int, actor: str = "alert_engine") -> int:
     if r:
         return int(r[0])
     now = db.now_iso()
-    cur = conn.execute("INSERT INTO tickets(alert_id, state, notes, created_at, updated_at) VALUES (?,?,?,?,?)",
-                       (alert_id, "ALERT", json.dumps({}), now, now))
-    db.audit(conn, "ticket_opened", actor=actor, entity="tickets", entity_id=str(cur.lastrowid),
+    tid = int(conn.execute(
+        "INSERT INTO tickets(alert_id, state, notes, created_at, updated_at) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+        (alert_id, "ALERT", json.dumps({}), now, now)).fetchone()[0])
+    db.audit(conn, "ticket_opened", actor=actor, entity="tickets", entity_id=str(tid),
              details={"alert_id": alert_id})
-    return int(cur.lastrowid)
+    return tid
 
 
 def decision_support(conn, tid: int, claims: dict, recommendations: list[dict], language: str = "en") -> dict:

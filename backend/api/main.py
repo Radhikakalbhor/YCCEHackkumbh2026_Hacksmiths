@@ -46,6 +46,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="NeerSetu", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def json_errors(request, call_next):
+    """Unhandled errors (e.g. a remote-DB timeout) become JSON inside the CORS layer, so the browser sees the
+    status instead of an opaque 'Failed to fetch'. Only the exception class is returned (no DSN/SQL)."""
+    import logging
+
+    from fastapi.responses import JSONResponse
+    try:
+        return await call_next(request)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("neersetu.api").exception("unhandled error on %s %s", request.method, request.url.path)
+        db_err = type(e).__module__.startswith("psycopg")
+        return JSONResponse({"detail": f"{'database' if db_err else 'server'} error: {type(e).__name__}"},
+                            status_code=503 if db_err else 500)
+
+
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -54,10 +72,28 @@ def conn():
 
 
 async def _db(fn, *a, **kw):
+    import psycopg
+
+    def run():
+        cn = conn()
+        try:
+            out = fn(cn, *a, **kw)
+            cn.commit()
+            return out
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            cn.reconnect()
+            out = fn(cn, *a, **kw)
+            cn.commit()
+            return out
+        except Exception:
+            try:
+                cn.rollback()
+            except Exception:
+                pass
+            raise
+
     async with STATE["lock"]:
-        out = await asyncio.to_thread(fn, conn(), *a, **kw)
-        conn().commit()
-        return out
+        return await asyncio.to_thread(run)
 
 
 def _records(df: pd.DataFrame) -> list[dict]:
@@ -72,6 +108,8 @@ def claims(authorization: str | None = Header(None)) -> dict:
         return auth.verify_token(authorization.split(" ", 1)[1])
     except auth.AuthError as e:
         raise HTTPException(401, str(e))
+    except ValueError:                      # undecodable header/body (base64/JSON/UTF-8): not a server error
+        raise HTTPException(401, "malformed token")
 
 
 def need(perm: str):
@@ -256,8 +294,16 @@ async def map_layer(c: dict = Depends(need("view_map"))):
         qf = pd.read_sql_query("SELECT station_id, COUNT(*) n FROM qc_events WHERE label NOT IN "
                                "('NORMAL','TRUE_DEPLETION','STATUS_MISSING','GAP') GROUP BY station_id", cn)
         st["qc_flags"] = st.station_id.map(qf.set_index("station_id").n).fillna(0).astype(int)  # sensor/QC faults
-        rain = pd.read_sql_query("SELECT station_id, SUM(rainfall_mm) AS rain_30d FROM readings_raw WHERE ts >= "
-                                 "(SELECT datetime(MAX(ts), '-30 days') FROM readings_raw) GROUP BY station_id", cn)
+        mx_ts = cn.execute("SELECT MAX(ts) FROM readings_raw WHERE rainfall_mm IS NOT NULL").fetchone()[0]
+        if mx_ts:
+            cutoff = (pd.Timestamp(mx_ts, tz="UTC") if pd.Timestamp(mx_ts).tzinfo is None else pd.Timestamp(mx_ts)) - pd.Timedelta(days=30)
+            rain = pd.read_sql_query(
+                "SELECT station_id, SUM(rainfall_mm) AS rain_30d FROM readings_raw "
+                "WHERE rainfall_mm IS NOT NULL AND ts >= %s GROUP BY station_id",
+                cn, params=(cutoff.isoformat(),),
+            )
+        else:
+            rain = pd.DataFrame(columns=["station_id", "rain_30d"])
         return st.drop(columns="risk_analytics").merge(rain, on="station_id", how="left")
     return _records(await _db(q))
 
@@ -270,6 +316,11 @@ async def summary(c: dict = Depends(need("view_map"))):
         risk = pd.read_sql_query("SELECT COALESCE(risk,'(not analysed)') AS risk, COUNT(*) n FROM stations s LEFT JOIN "
                                  "station_analytics a ON a.station_id=s.station_id GROUP BY 1", cn)
         res = pd.read_sql_query("SELECT resolution, COUNT(*) n FROM stations GROUP BY 1", cn)
+        def opt_count(tbl: str) -> int:
+            if cn.execute("SELECT to_regclass(%s)", (tbl,)).fetchone()[0] is None:
+                return 0
+            return one(f"SELECT COUNT(*) FROM {tbl}")
+
         return {"stations": one("SELECT COUNT(*) FROM stations"),
                 "stations_with_coords": one("SELECT COUNT(*) FROM stations WHERE lat IS NOT NULL AND lon IS NOT NULL"),
                 "by_resolution": dict(zip(res.resolution, res.n.astype(int))),
@@ -278,6 +329,11 @@ async def summary(c: dict = Depends(need("view_map"))):
                 "readings_seasonal": one("SELECT COUNT(*) FROM readings_seasonal_raw"),
                 "open_alerts": one("SELECT COUNT(*) FROM alerts WHERE status='OPEN'"),
                 "qc_events": one("SELECT COUNT(*) FROM qc_events"),
+                "datasets": {
+                    "atal_seasonal_levels": opt_count("atal_seasonal_levels"),
+                    "vidarbha_stations": opt_count("vidarbha_stations"),
+                    "vidarbha_groundwater_6hourly": opt_count("vidarbha_groundwater_6hourly"),
+                },
                 "last_run": STATE.get("last_run")}
     return await _db(q)
 
@@ -494,3 +550,79 @@ async def export_pdf(station_id: str, c: dict = Depends(need("export_pdf"))):
     data = await _db(station_pdf, station_id)
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{station_id}_brief.pdf"'})
+
+
+# ------------------------------------------------------------------ imported CSV datasets (Supabase PostgreSQL)
+@app.get("/datasets/summary")
+async def datasets_summary(c: dict = Depends(need("view_map"))):
+    def q(cn):
+        one = lambda sql: cn.execute(sql).fetchone()[0]  # noqa: E731
+        return {
+            "atal_seasonal_levels": {
+                "rows": one("SELECT COUNT(*) FROM atal_seasonal_levels"),
+                "min_year": one("SELECT MIN(year) FROM atal_seasonal_levels"),
+                "max_year": one("SELECT MAX(year) FROM atal_seasonal_levels"),
+                "unique_wells": one("SELECT COUNT(DISTINCT source_row) FROM atal_seasonal_levels"),
+            },
+            "vidarbha_stations": {
+                "rows": one("SELECT COUNT(*) FROM vidarbha_stations"),
+                "districts": one("SELECT COUNT(DISTINCT district) FROM vidarbha_stations"),
+            },
+            "vidarbha_groundwater_6hourly": {
+                "rows": one("SELECT COUNT(*) FROM vidarbha_groundwater_6hourly"),
+                "stations": one("SELECT COUNT(DISTINCT station) FROM vidarbha_groundwater_6hourly"),
+                "min_ts": str(one("SELECT MIN(acquired_at) FROM vidarbha_groundwater_6hourly")),
+                "max_ts": str(one("SELECT MAX(acquired_at) FROM vidarbha_groundwater_6hourly")),
+            },
+        }
+    return await _db(q)
+
+
+@app.get("/datasets/vidarbha/stations")
+async def dataset_vidarbha_stations(district: str | None = None, c: dict = Depends(need("view_map"))):
+    def q(cn):
+        sql = "SELECT * FROM vidarbha_stations"
+        params: tuple = ()
+        if district:
+            sql += " WHERE district=%s"
+            params = (district,)
+        sql += " ORDER BY station, district"
+        return pd.read_sql_query(sql, cn, params=params)
+    return _records(await _db(q))
+
+
+@app.get("/datasets/vidarbha/series")
+async def dataset_vidarbha_series(station: str | None = None, district: str | None = None,
+                                  limit: int = 1000, c: dict = Depends(need("view_map"))):
+    def q(cn):
+        clauses, params = [], []
+        if station:
+            clauses.append("station=%s")
+            params.append(station)
+        if district:
+            clauses.append("district=%s")
+            params.append(district)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (f"SELECT sl_no, station, district, tehsil, latitude, longitude, rl_msl, "
+               f"acquired_at, acquired_at_raw, groundwater_level_m "
+               f"FROM vidarbha_groundwater_6hourly{where} ORDER BY acquired_at LIMIT %s")
+        params.append(min(max(limit, 1), 10000))
+        return pd.read_sql_query(sql, cn, params=tuple(params))
+    return _records(await _db(q))
+
+
+@app.get("/datasets/atal/levels")
+async def dataset_atal_levels(source_row: int | None = None, year: int | None = None,
+                              season: str | None = None, status: str | None = None,
+                              limit: int = 1000, c: dict = Depends(need("view_map"))):
+    def q(cn):
+        clauses, params = [], []
+        for col, val in (("source_row", source_row), ("year", year), ("season", season), ("status", status)):
+            if val is not None:
+                clauses.append(f"{col}=%s")
+                params.append(val)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = f"SELECT * FROM atal_seasonal_levels{where} ORDER BY source_row, year, season LIMIT %s"
+        params.append(min(max(limit, 1), 10000))
+        return pd.read_sql_query(sql, cn, params=tuple(params))
+    return _records(await _db(q))
