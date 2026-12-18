@@ -4,6 +4,7 @@ import PipelineTimeline from '../components/PipelineTimeline.jsx'
 import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
 import StationDetail from '../components/StationDetail.jsx'
 import { UploadPanel } from '../components/Panels.jsx'
+import { WeatherAnalytics, WeatherSkill, WeatherSummaryCard } from '../components/WeatherLazy.jsx'
 
 // QC events, model metrics, raw vs clean data, CSV export.
 export default function Researcher({ lang }) {
@@ -16,6 +17,7 @@ export default function Researcher({ lang }) {
   return (
     <>
       <SummaryStrip refreshKey={k} />
+      <WeatherSummaryCard />
       <div className="grid2">
         <div className="card"><h2>Run a file through the pipeline</h2><UploadPanel lang={lang} onResult={() => setK(k + 1)} /></div>
         <div className="card"><h2>Live pipeline</h2><PipelineTimeline onDone={() => setK((x) => x + 1)} /></div>
@@ -50,9 +52,11 @@ export default function Researcher({ lang }) {
             <table><thead><tr><th>model</th><th className="num">7d RMSE</th><th className="num">1m RMSE</th><th className="num">6m RMSE</th></tr></thead><tbody>
               {Object.entries(fr).map(([mn, v]) => <tr key={mn}><td>{mn}</td><td className="num">{fmt(v['7d']?.rmse, 3)}</td><td className="num">{fmt(v['1m']?.rmse, 3)}</td><td className="num">{fmt(v['6m']?.rmse, 3)}</td></tr>)}
             </tbody></table></>}
+          <WeatherSkill />
           {!sf && !qcr && !fr && <div className="empty">No evaluation reports found in eval/.</div>}
         </div>
       </div>
+      <WeatherAnalytics />
     </>
   )
 }

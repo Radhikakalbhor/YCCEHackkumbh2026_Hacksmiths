@@ -4,6 +4,7 @@ import PipelineTimeline from '../components/PipelineTimeline.jsx'
 import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
 import StationDetail from '../components/StationDetail.jsx'
 import { AlertsTable, Recommendations, UploadPanel } from '../components/Panels.jsx'
+import { WeatherSummaryCard } from '../components/WeatherLazy.jsx'
 
 const TICKET_PAGE = 100
 
@@ -20,6 +21,7 @@ export default function WaterManager({ lang }) {
   return (
     <>
       <SummaryStrip refreshKey={k} />
+      <WeatherSummaryCard />
       <div className="grid2">
         <div className="card"><h2>Ingest</h2><UploadPanel lang={lang} onResult={() => setK(k + 1)} /></div>
         <div className="card"><h2>Live pipeline</h2><PipelineTimeline onDone={() => setK((x) => x + 1)} /></div>

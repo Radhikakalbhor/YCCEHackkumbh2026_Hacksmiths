@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Toolt
 import { api, fmt, riskClass, SEASON_LABEL } from '../api.js'
 import TrendChart from '../charts/TrendChart.jsx'
 import { Exports } from './Panels.jsx'
+import { WeatherEvidence } from './WeatherLazy.jsx'
 
 // Station detail: trend (raw vs clean + QC flags + forecast band), risk class with reasons, slopes,
 // recharge per year, forecasts with intervals. All from /stations/{id}/series and /stations/{id}/analytics.
@@ -29,6 +30,7 @@ export default function StationDetail({ stationId, refreshKey, csv = true, pdf =
       {a && !an && <div className="empty">{a.why_empty}</div>}
       {an && an.resolution === 'seasonal' && <SeasonalAnalytics an={an} />}
       {an && an.resolution !== 'seasonal' && <DwlrAnalytics an={an} />}
+      {a && <WeatherEvidence stationId={stationId} />}
     </div>
   )
 }

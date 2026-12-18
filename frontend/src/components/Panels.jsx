@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api, download } from '../api.js'
+import { WeatherAlertEvidence } from './WeatherAlertEvidence.jsx'
 
 export function AlertsTable({ lang, refreshKey, onSelect, limit = 200 }) {
   const [rows, setRows] = useState(null), [err, setErr] = useState(''), [status, setStatus] = useState('OPEN')
@@ -19,7 +20,7 @@ export function AlertsTable({ lang, refreshKey, onSelect, limit = 200 }) {
             <tr key={a.id} className="clickable" tabIndex={0} onClick={() => onSelect && onSelect(a.station_id)} onKeyDown={(e) => e.key === 'Enter' && onSelect && onSelect(a.station_id)}>
               <td className="num">{a.id}</td><td className="mono">{a.station_id}</td><td><span className="chip">{a.alert_type}</span></td>
               <td><span className={`badge ${a.severity}`}>{a.severity}</span></td>
-              <td>{a.status}</td><td>{a.text}</td>
+              <td>{a.status}</td><td>{a.text}<WeatherAlertEvidence alert={a} /></td>
             </tr>))}</tbody></table></div>}
     </>
   )

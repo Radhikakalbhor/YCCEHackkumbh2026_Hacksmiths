@@ -133,3 +133,20 @@ ul.reasons { margin: 0; padding-left: 18px; font-size: 13px; }
 .explorer-modal-body { width: min(1100px, 100%); display: grid; gap: var(--s2); }
 .qc-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 3px solid #a21caf; margin-right: 4px; vertical-align: -2px; }
 @media (max-width: 760px) { .explorer-stage { height: calc(100vh - 210px); } .explorer-panel { right: 10px; left: 10px; width: auto; top: auto; bottom: 10px; max-height: 55%; } }
+
+/* weather intelligence */
+.prov { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 11px; }
+.chip.cat-observed { border-color: var(--ok); color: var(--ok); }
+.chip.cat-reanalysis { border-color: var(--accent); color: var(--accent); }
+.chip.cat-forecast { border-color: var(--warn); color: var(--warn); }
+.chip.warn { border-color: var(--warn-border); background: var(--warn-bg); }
+.chip.stress-elevated { border-color: var(--crit); color: var(--crit); font-weight: 600; }
+.chip.stress-watch { border-color: var(--warn); color: var(--warn); }
+.chip.stress-improving { border-color: var(--ok); color: var(--ok); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--s2); }
+.kpi { border: 1px solid var(--border-soft); border-radius: var(--radius); padding: var(--s2); display: grid; gap: 4px; align-content: start; }
+.kpi-label { font-size: 12px; color: var(--muted); }
+.kpi-val { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi-val .muted { font-size: 11px; font-weight: 400; }
+.h3 { font-size: 13px; margin: 8px 0 4px; }
+.weather-evidence { margin-top: 12px; border-top: 1px solid var(--border-soft); padding-top: 8px; }

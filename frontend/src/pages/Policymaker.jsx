@@ -3,6 +3,7 @@ import { api } from '../api.js'
 import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
 import StationDetail from '../components/StationDetail.jsx'
 import { AlertsTable } from '../components/Panels.jsx'
+import { WeatherAnalytics, WeatherSummaryCard } from '../components/WeatherLazy.jsx'
 
 // Risk overview, alert counts, intervention outcomes, PDF briefs.
 export default function Policymaker({ lang }) {
@@ -16,6 +17,7 @@ export default function Policymaker({ lang }) {
   return (
     <>
       <SummaryStrip />
+      <WeatherSummaryCard />
       <div className="grid-even">
         <StationBrowser title="Risk overview" onSelect={setSel} selected={sel} />
         <div style={{ display: 'grid', gap: 16, alignContent: 'start' }}>
@@ -35,6 +37,7 @@ export default function Policymaker({ lang }) {
               <tr key={t.id}><td>{t.id}</td><td className="mono">{t.station_id}</td><td>{t.notes.implementation?.intervention}</td>
                 <td>{t.notes.outcome.verdict}</td><td className="num">{t.notes.outcome.pre_slope_cm_per_day} → {t.notes.outcome.post_slope_cm_per_day}</td></tr>))}</tbody></table></div>}
       </div>
+      <WeatherAnalytics />
       <div className="card"><h2>Alerts</h2><AlertsTable lang={lang} onSelect={setSel} /></div>
     </>
   )
