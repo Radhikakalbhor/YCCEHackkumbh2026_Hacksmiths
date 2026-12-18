@@ -624,23 +624,25 @@ def read_table(conn, table: str) -> pd.DataFrame:
     if table not in {"stations", "readings_raw", "readings_clean", "qc_events", "forecasts", "alerts",
                      "tickets", "officer_reports", "audit_log", "users", "readings_seasonal_raw",
                      "readings_seasonal_clean", "station_analytics", "alert_state", "translation_cache",
-                     "atal_seasonal_levels", "vidarbha_stations", "vidarbha_groundwater_6hourly"}:
+                     "atal_seasonal_levels", "vidarbha_stations"}:
         raise ValueError(table)
     return pd.read_sql_query(f"SELECT * FROM {table}", conn)
 
 
 def load_vidarbha_station_series(conn, station: str, district: str | None = None) -> pd.DataFrame:
     """Retrieve 6-hourly Vidarbha telemetry from PostgreSQL in NeerSetu's normalized QC/analytics format."""
+    # served from readings_raw + stations (the duplicate vidarbha_groundwater_6hourly table was dropped in 0005)
     sql = (
-        "SELECT station AS station_id, acquired_at AS timestamp, groundwater_level_m AS water_level_m, "
-        "latitude AS lat, longitude AS lon, district, rl_msl "
-        "FROM vidarbha_groundwater_6hourly WHERE station=%s"
+        "SELECT s.name AS station_id, r.ts::timestamptz AS timestamp, r.value_m AS water_level_m, "
+        "s.lat, s.lon, s.district, (s.meta::json->>'rl_msl')::double precision AS rl_msl "
+        "FROM readings_raw r JOIN stations s ON s.station_id=r.station_id "
+        "WHERE r.source='vidarbha_csv' AND s.name=%s"
     )
     params: list[Any] = [station]
     if district:
-        sql += " AND district=%s"
+        sql += " AND s.district=%s"
         params.append(district)
-    sql += " ORDER BY acquired_at"
+    sql += " ORDER BY r.ts"
     return pd.read_sql_query(sql, conn, params=tuple(params))
 
 

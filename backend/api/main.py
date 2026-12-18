@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import uuid
+from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -332,7 +333,8 @@ async def summary(c: dict = Depends(need("view_map"))):
                 "datasets": {
                     "atal_seasonal_levels": opt_count("atal_seasonal_levels"),
                     "vidarbha_stations": opt_count("vidarbha_stations"),
-                    "vidarbha_groundwater_6hourly": opt_count("vidarbha_groundwater_6hourly"),
+                    # 6-hourly Vidarbha readings live in readings_raw (duplicate table removed in alembic 0005)
+                    "vidarbha_groundwater_6hourly": one("SELECT COUNT(*) FROM readings_raw WHERE source='vidarbha_csv'"),
                 },
                 "last_run": STATE.get("last_run")}
     return await _db(q)
@@ -568,11 +570,12 @@ async def datasets_summary(c: dict = Depends(need("view_map"))):
                 "rows": one("SELECT COUNT(*) FROM vidarbha_stations"),
                 "districts": one("SELECT COUNT(DISTINCT district) FROM vidarbha_stations"),
             },
-            "vidarbha_groundwater_6hourly": {
-                "rows": one("SELECT COUNT(*) FROM vidarbha_groundwater_6hourly"),
-                "stations": one("SELECT COUNT(DISTINCT station) FROM vidarbha_groundwater_6hourly"),
-                "min_ts": str(one("SELECT MIN(acquired_at) FROM vidarbha_groundwater_6hourly")),
-                "max_ts": str(one("SELECT MAX(acquired_at) FROM vidarbha_groundwater_6hourly")),
+            "vidarbha_groundwater_6hourly": {           # served from readings_raw + stations (same response shape)
+                "rows": one("SELECT COUNT(*) FROM readings_raw WHERE source='vidarbha_csv'"),
+                "stations": one("SELECT COUNT(DISTINCT s.name) FROM stations s WHERE s.station_id IN "
+                                "(SELECT DISTINCT station_id FROM readings_raw WHERE source='vidarbha_csv')"),
+                "min_ts": str(one("SELECT MIN(ts)::timestamptz FROM readings_raw WHERE source='vidarbha_csv'")),
+                "max_ts": str(one("SELECT MAX(ts)::timestamptz FROM readings_raw WHERE source='vidarbha_csv'")),
             },
         }
     return await _db(q)
@@ -594,21 +597,46 @@ async def dataset_vidarbha_stations(district: str | None = None, c: dict = Depen
 @app.get("/datasets/vidarbha/series")
 async def dataset_vidarbha_series(station: str | None = None, district: str | None = None,
                                   limit: int = 1000, c: dict = Depends(need("view_map"))):
+    """6-hourly Vidarbha readings from readings_raw + stations (the duplicate vidarbha_groundwater_6hourly table was
+    dropped in alembic 0005 after an exact row-level equivalence check). sl_no is the original CSV serial number,
+    looked up in the local backup (data/weather_local/vidarbha_6hourly_backup.parquet); null if that file is absent."""
     def q(cn):
-        clauses, params = [], []
+        clauses, params = ["r.source='vidarbha_csv'"], []
         if station:
-            clauses.append("station=%s")
+            clauses.append("s.name=%s")
             params.append(station)
         if district:
-            clauses.append("district=%s")
+            clauses.append("s.district=%s")
             params.append(district)
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        sql = (f"SELECT sl_no, station, district, tehsil, latitude, longitude, rl_msl, "
-               f"acquired_at, acquired_at_raw, groundwater_level_m "
-               f"FROM vidarbha_groundwater_6hourly{where} ORDER BY acquired_at LIMIT %s")
+        sql = ("SELECT s.name AS station, s.district, NULLIF(s.meta::json->>'tehsil', '') AS tehsil, "
+               "s.lat AS latitude, s.lon AS longitude, (s.meta::json->>'rl_msl')::double precision AS rl_msl, "
+               "r.ts::timestamptz AS acquired_at, r.ts_original AS acquired_at_raw, r.value_m AS groundwater_level_m "
+               "FROM readings_raw r JOIN stations s ON s.station_id=r.station_id "
+               f"WHERE {' AND '.join(clauses)} ORDER BY r.ts LIMIT %s")
         params.append(min(max(limit, 1), 10000))
         return pd.read_sql_query(sql, cn, params=tuple(params))
-    return _records(await _db(q))
+    df = await _db(q)
+    df.insert(0, "sl_no", _vidarbha_sl_no(df))
+    return _records(df)
+
+
+def _vidarbha_sl_no(df: pd.DataFrame) -> list:
+    from backend import config
+    p = Path(config.WEATHER["local_dir"]) / "vidarbha_6hourly_backup.parquet"
+    if df.empty or not p.exists():
+        return [None] * len(df)
+    import duckdb
+    keys = df[["station", "district", "acquired_at"]].copy()
+    keys["acquired_at"] = pd.to_datetime(keys["acquired_at"], utc=True)
+    keys["i"] = range(len(keys))
+    with duckdb.connect() as con:
+        con.register("k", keys)
+        m = con.execute("SELECT k.i, b.sl_no FROM k JOIN read_parquet(?) b ON b.station=k.station AND "
+                        "b.district=k.district AND b.acquired_at=k.acquired_at", [str(p)]).df()
+    out = [None] * len(df)
+    for i, v in zip(m["i"], m["sl_no"]):
+        out[int(i)] = int(v)
+    return out
 
 
 @app.get("/datasets/atal/levels")
