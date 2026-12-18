@@ -18,11 +18,15 @@ from backend.qc.stats import EPS_M
 CAUSAL = ["dz", "hampel_z", "stl_z", "iforest_score", "log_var_ratio", "flat_days", "gap_days", "rate_ratio",
           "l1_range", "l1_unit_jump", "cusum_pos", "cusum_neg", "ph_up", "ph_down", "slope7", "slope7_z",
           "slope_plaus", "health", "ac1", "rain_anom", "has_rain", "observed", "dev", "dev_long",
-          "jump_hold", "since_jump_days", "jump_size_m"]
+          "jump_hold", "since_jump_days", "jump_size_m",
+          # drift-vs-depletion / shape evidence
+          "near_flat_days", "sign_flip_rate", "rough_ratio", "step_ratio7", "step_ratio30", "slope_accel",
+          "slope_rain_ctx", "slope_x_health"]
 POST = ["p_dev", "p_persist", "p_revert", "p_slope", "p_slope_plaus", "p_sign_cons", "p_dz_absmax", "p_flat_days",
-        "p_gap_any", "p_cusum", "p_log_var", "p_ac1", "p_stl_absmax", "p_rate_ratio_max"]
+        "p_gap_any", "p_cusum", "p_log_var", "p_ac1", "p_stl_absmax", "p_rate_ratio_max", "p_sign_flip", "p_near_flat_run", "p_near_flat_days"]
 NEIGHBOR = ["has_nb", "nb_count", "nb_slope7_med", "nb_slope7_z_med", "nb_slope_diff", "nb_corr", "nb_dev_med",
-            "nb_offset7", "nb_offset30", "nb_dev_long_med", "dev_long_vs_nb", "rel_level_dev", "rel_jump", "rel_away"]
+            "nb_offset7", "nb_offset30", "nb_dev_long_med", "dev_long_vs_nb", "rel_level_dev", "rel_jump", "rel_away",
+            "nb_slope_ratio", "nb_div30"]
 PROV_FEATURES = CAUSAL + NEIGHBOR
 CONF_FEATURES = CAUSAL + POST + NEIGHBOR
 
@@ -122,6 +126,23 @@ def causal_features(res: LayerResult, b: pd.DataFrame) -> pd.DataFrame:
     f["jump_hold"] = b["jump_hold"]
     f["since_jump_days"] = b["since_jump_days"]
     f["jump_size_m"] = b["jump_size_m"].clip(-20, 20)
+    # ---- shape evidence (all causal)
+    dy = b["dy"]
+    tiny = (dy.abs() <= 0.0045) & dy.notna()                                 # quantised / stuck sensor
+    f["near_flat_days"] = tiny.groupby((~tiny).cumsum()).cumsum().astype(float) / pd_
+    sgn = np.sign(dy)
+    flips = ((sgn != sgn.shift(1)) & (sgn != 0) & (sgn.shift(1) != 0)).astype(float).where(dy.notna())
+    f["sign_flip_rate"] = flips.rolling(ws, min_periods=3).mean()            # noise bursts flip constantly
+    s_short = dy.abs().rolling(max(4, pd_), min_periods=2).median()
+    s_long = dy.abs().rolling(wl, min_periods=5).median().shift(max(4, pd_))
+    f["rough_ratio"] = np.log10((s_short + 1e-4) / (s_long + 1e-4)).clip(-4, 4)
+    yf = b["y"].ffill()
+    for w, name in ((7, "step_ratio7"), (30, "step_ratio30")):
+        n = w * pd_
+        f[name] = (dy.abs().rolling(n, min_periods=2).max() / ((yf - yf.shift(n)).abs() + 0.01)).clip(0, 10)
+    f["slope_accel"] = (b["slope7"] - b["slope7"].shift(7 * pd_)).clip(-5, 5)  # exp drift / accelerating ramp
+    f["slope_rain_ctx"] = (f["slope_plaus"] * f["rain_anom"]).clip(-50, 50)    # deepening while wet = suspicious
+    f["slope_x_health"] = (f["slope7_z"].abs() * f["health"]).clip(0, 100)     # steep + unhealthy history
     return f
 
 
@@ -168,6 +189,13 @@ def post_features(res: LayerResult, b: pd.DataFrame, k: int) -> pd.DataFrame:
     f["p_cusum"] = l2[["cusum_pos", "cusum_neg"]].max(axis=1).shift(-k)
     f["p_log_var"] = np.log10(l2["var_ratio"].clip(lower=1e-4)).shift(-k)
     f["p_ac1"] = b["dy"].rolling(k + 4, min_periods=4).corr(b["dy"].shift(1)).shift(-k)
+    sg = np.sign(b["dy"])
+    fl = ((sg != sg.shift(1)) & (sg != 0) & (sg.shift(1) != 0)).astype(float).where(b["dy"].notna())
+    f["p_sign_flip"] = fl.rolling(k, min_periods=1).mean().shift(-k)
+    tiny = (b["dy"].abs() <= 0.0045) & b["dy"].notna()
+    run = tiny.groupby((~tiny).cumsum()).cumsum().astype(float)
+    f["p_near_flat_run"] = run.shift(-k)              # readings in the near-flat run that reaches i+k
+    f["p_near_flat_days"] = f["p_near_flat_run"] / pd_
     # positions whose post window extends past the data end are undecidable here
     f.iloc[max(0, len(f) - k):] = np.nan
     return f
@@ -214,6 +242,9 @@ def neighbor_features(res: LayerResult, b: pd.DataFrame, nbrs: list[tuple[LayerR
         out["dev_long_vs_nb"] = (b["dev_long"] - nb_dl).clip(-200, 200)   # uncorroborated level shift
         out["nb_offset7"] = (b["chg7"] - C7.median(axis=1)).clip(-20, 20)  # own change minus neighbors' (m)
         out["nb_offset30"] = (b["chg30"] - C30.median(axis=1)).clip(-20, 20)
+        out["nb_slope_ratio"] = ((b["slope7"] - nb_s7) / (nb_s7.abs() + 0.005)).clip(-50, 50)
+        c30n = C30.median(axis=1)
+        out["nb_div30"] = ((b["chg30"] - c30n) / (c30n.abs() + 0.05)).clip(-50, 50)   # relative divergence
         # level relative to neighbors vs its own ~4-month median: a step moves away, a recovery moves back
         rel = (b["y"] - NY.ffill().median(axis=1)).ffill()     # ffill: neighbor gaps don't jump the median
         rel_ref = rel.rolling(240 * pd_, min_periods=10 * pd_).median().shift(1)

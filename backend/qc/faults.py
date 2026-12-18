@@ -16,11 +16,12 @@ import pandas as pd
 CLASSES = ["NORMAL", "SENSOR_SPIKE", "SENSOR_FLATLINE", "SENSOR_DRIFT", "GAP", "TRUE_DEPLETION"]
 TYPE_TO_CLASS = {
     "spike": "SENSOR_SPIKE", "noise_burst": "SENSOR_SPIKE", "flatline": "SENSOR_FLATLINE",
+    "flatline_jitter": "SENSOR_FLATLINE",
     "linear_drift": "SENSOR_DRIFT", "exp_drift": "SENSOR_DRIFT", "step": "SENSOR_DRIFT", "gap": "GAP",
     "depletion_linear": "TRUE_DEPLETION", "depletion_exp": "TRUE_DEPLETION",
 }
 TRAIN_TYPES = ["spike", "flatline", "linear_drift", "gap", "depletion_linear"]
-HELDOUT_TYPES = ["noise_burst", "exp_drift", "step", "depletion_exp"]
+HELDOUT_TYPES = ["noise_burst", "exp_drift", "step", "flatline_jitter", "depletion_exp"]
 STATION_TYPES = [t for t in TYPE_TO_CLASS if not t.startswith("depletion")]
 
 
@@ -50,6 +51,11 @@ def inject_station(y: np.ndarray, label: np.ndarray, ftype: np.ndarray, i0: int,
         L = int(rng.integers(max(6, _steps(1.5, cadence_h)), _steps(15, cadence_h)))
         stuck = y[i0 - 1] if rng.random() < 0.8 else rng.choice([0.0, round(float(y[i0 - 1]))])
         y[i0:i0 + L] = stuck
+    elif kind == "flatline_jitter":
+        # held-out variant: stuck sensor reporting its last value with +-1-2 mm quantisation jitter
+        L = int(rng.integers(max(6, _steps(1.5, cadence_h)), _steps(15, cadence_h)))
+        q = rng.choice([0.001, 0.002])
+        y[i0:i0 + L] = y[i0 - 1] + q * rng.integers(-1, 2, size=len(y[i0:i0 + L]))
     elif kind == "linear_drift":
         L = _steps(rng.uniform(10, 60), cadence_h)
         rate = _mag(rng, regime, (0.03, 0.3), (0.01, 0.6)) * cadence_h / 24.0

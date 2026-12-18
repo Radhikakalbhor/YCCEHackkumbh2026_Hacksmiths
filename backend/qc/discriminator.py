@@ -88,6 +88,25 @@ class Discriminator:
         forbid(obs & ((rate > 1) | hard), "NORMAL", "L1 physical rule violated")
         force(obs & (flat >= 1.0) & (X["log_var_ratio"].fillna(0).to_numpy() < -1), "SENSOR_FLATLINE",
               "zero variance for >= 1 day")
+        force(obs & (X["near_flat_days"].fillna(0).to_numpy() >= 1.0)
+              & (X["log_var_ratio"].fillna(0).to_numpy() < -1), "SENSOR_FLATLINE",
+              "changes <= 4.5 mm (quantisation only) for >= 1 day")
+        if confirmed:
+            # i..i+k all near-flat and the run already spans >= 1 day by i+k
+            run = X["p_near_flat_run"].fillna(0).to_numpy()
+            run_days = X["p_near_flat_days"].fillna(0).to_numpy()
+            force(obs & (run >= config.CONFIRM_K + 1) & (run_days >= 1.0)
+                  & (X["log_var_ratio"].fillna(0).to_numpy() < -0.7),
+                  "SENSOR_FLATLINE", "near-flat run covering this reading and the confirmation window")
+        # a fault must never become TRUE_DEPLETION without corroboration: neighbors deepening too, or a
+        # rainfall deficit. Single stations without rainfall therefore cannot escalate to depletion.
+        s7 = X["slope7"].to_numpy()
+        nbs = X["nb_slope7_med"].to_numpy()
+        nb_ok = (X["has_nb"].to_numpy() > 0) & np.isfinite(nbs) & (np.nan_to_num(nbs) > 0.002) & \
+            (np.nan_to_num(nbs) >= 0.25 * np.maximum(np.nan_to_num(s7), 0.002))
+        ra = X["rain_anom"].to_numpy()
+        rain_ok = (X["has_rain"].to_numpy() > 0) & np.isfinite(ra) & (np.nan_to_num(ra) < -0.2)
+        forbid(obs & ~(nb_ok | rain_ok), "TRUE_DEPLETION", "no neighbor or rainfall-deficit corroboration")
         # step offset: an abrupt jump that is still held, not reproduced by neighbors -> sensor offset
         hold = X["jump_hold"].to_numpy()
         since = X["since_jump_days"].to_numpy()

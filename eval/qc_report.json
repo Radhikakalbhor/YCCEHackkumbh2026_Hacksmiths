@@ -1,11 +1,11 @@
 {
   "seen_types_unseen_series": {
-    "macro_f1": 0.8951,
+    "macro_f1": 0.8906,
     "per_class": {
       "NORMAL": {
-        "precision": 0.9094234079173839,
-        "recall": 0.9640780020526856,
-        "f1-score": 0.9359535012455024,
+        "precision": 0.9064275568181818,
+        "recall": 0.9702740715398943,
+        "f1-score": 0.9372647658215066,
         "support": 26307.0
       },
       "SENSOR_SPIKE": {
@@ -15,15 +15,15 @@
         "support": 39.0
       },
       "SENSOR_FLATLINE": {
-        "precision": 1.0,
-        "recall": 0.9992236024844721,
-        "f1-score": 0.9996116504854369,
+        "precision": 0.9953632148377125,
+        "recall": 1.0,
+        "f1-score": 0.9976762199845082,
         "support": 1288.0
       },
       "SENSOR_DRIFT": {
-        "precision": 0.8233538889994032,
-        "recall": 0.773355754857997,
-        "f1-score": 0.79757202042586,
+        "precision": 0.8087649402390438,
+        "recall": 0.79652466367713,
+        "f1-score": 0.8025981361197402,
         "support": 5352.0
       },
       "GAP": {
@@ -33,94 +33,231 @@
         "support": 602.0
       },
       "TRUE_DEPLETION": {
-        "precision": 0.7813504823151125,
-        "recall": 0.5568285976168652,
-        "f1-score": 0.6502542146106502,
+        "precision": 0.8314650173946656,
+        "recall": 0.49289642529789185,
+        "f1-score": 0.6189037548554165,
         "support": 4364.0
       },
-      "accuracy": 0.8921268971332209,
+      "accuracy": 0.8923640387858347,
       "macro avg": {
-        "precision": 0.9190212965386498,
-        "recall": 0.8779741552284991,
-        "f1-score": 0.8950673956300728,
+        "precision": 0.9236701215482673,
+        "recall": 0.8723423558123152,
+        "f1-score": 0.8905759772990264,
         "support": 37952.0
       },
       "weighted avg": {
-        "precision": 0.8871628665374833,
-        "recall": 0.8921268971332209,
-        "f1-score": 0.8868158968029156,
+        "precision": 0.8886340865829618,
+        "recall": 0.8923640387858347,
+        "f1-score": 0.8847630133590275,
         "support": 37952.0
       }
     },
     "recall_by_fault_type": {
-      "depletion_linear": 0.5568,
-      "flatline": 0.9992,
+      "depletion_linear": 0.4929,
+      "flatline": 1.0,
       "gap": 1.0,
-      "linear_drift": 0.7734,
+      "linear_drift": 0.7965,
       "spike": 0.9744
+    },
+    "recall_detectable": {
+      "NORMAL": 0.9703,
+      "SENSOR_SPIKE": 0.9744,
+      "SENSOR_FLATLINE": 1.0,
+      "SENSOR_DRIFT": 0.8102,
+      "GAP": 1.0,
+      "TRUE_DEPLETION": 0.4929
+    },
+    "confusion": {
+      "labels": [
+        "NORMAL",
+        "SENSOR_SPIKE",
+        "SENSOR_FLATLINE",
+        "SENSOR_DRIFT",
+        "GAP",
+        "TRUE_DEPLETION"
+      ],
+      "matrix": [
+        [
+          25525,
+          0,
+          6,
+          412,
+          0,
+          364
+        ],
+        [
+          1,
+          38,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1288,
+          0,
+          0,
+          0
+        ],
+        [
+          1017,
+          0,
+          0,
+          4263,
+          0,
+          72
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          602,
+          0
+        ],
+        [
+          1617,
+          0,
+          0,
+          596,
+          0,
+          2151
+        ]
+      ]
     },
     "n": 37952
   },
   "heldout_types_and_magnitudes": {
-    "macro_f1": 0.648,
+    "macro_f1": 0.7952,
     "per_class": {
       "NORMAL": {
-        "precision": 0.8039251383629479,
-        "recall": 0.9324689585269026,
-        "f1-score": 0.8634390520511517,
-        "support": 23678.0
+        "precision": 0.818694394610625,
+        "recall": 0.952545260915868,
+        "f1-score": 0.8805623375600535,
+        "support": 23475.0
       },
       "SENSOR_SPIKE": {
-        "precision": 0.9873817034700315,
-        "recall": 0.6659574468085107,
-        "f1-score": 0.795425667090216,
-        "support": 470.0
+        "precision": 1.0,
+        "recall": 0.6257142857142857,
+        "f1-score": 0.7697715289982425,
+        "support": 350.0
       },
       "SENSOR_FLATLINE": {
-        "precision": 0.0,
-        "recall": 0.0,
-        "f1-score": 0.0,
-        "support": 0.0
+        "precision": 1.0,
+        "recall": 0.8677685950413223,
+        "f1-score": 0.9292035398230089,
+        "support": 726.0
       },
       "SENSOR_DRIFT": {
-        "precision": 0.5694864048338368,
-        "recall": 0.32112436115843274,
-        "f1-score": 0.4106753812636166,
-        "support": 5870.0
+        "precision": 0.5528953229398663,
+        "recall": 0.3739408774242139,
+        "f1-score": 0.4461417499719196,
+        "support": 5311.0
       },
       "GAP": {
         "precision": 1.0,
         "recall": 1.0,
         "f1-score": 1.0,
-        "support": 423.0
+        "support": 562.0
       },
       "TRUE_DEPLETION": {
-        "precision": 0.8863037071506127,
-        "recall": 0.7598404255319149,
-        "f1-score": 0.8182143624257178,
+        "precision": 0.8710021321961621,
+        "recall": 0.6518617021276596,
+        "f1-score": 0.7456647398843931,
         "support": 7520.0
       },
-      "accuracy": 0.8011906957140222,
+      "accuracy": 0.808032890575585,
       "macro avg": {
-        "precision": 0.7078494923029047,
-        "recall": 0.6132318653376267,
-        "f1-score": 0.6479590771384504,
-        "support": 37961.0
+        "precision": 0.8737653082911089,
+        "recall": 0.7453051202038915,
+        "f1-score": 0.7952239827062696,
+        "support": 37944.0
       },
       "weighted avg": {
-        "precision": 0.7884486157091758,
-        "recall": 0.8011906957140222,
-        "f1-score": 0.7851478209598904,
-        "support": 37961.0
+        "precision": 0.7996841136341238,
+        "recall": 0.808032890575585,
+        "f1-score": 0.7946995666591463,
+        "support": 37944.0
       }
     },
     "recall_by_fault_type": {
-      "depletion_exp": 0.7598,
-      "exp_drift": 0.3597,
+      "depletion_exp": 0.6519,
+      "exp_drift": 0.3773,
+      "flatline_jitter": 0.8678,
       "gap": 1.0,
-      "noise_burst": 0.666,
-      "step": 0.272
+      "noise_burst": 0.6257,
+      "step": 0.3652
     },
-    "n": 37961
+    "recall_detectable": {
+      "NORMAL": 0.9525,
+      "SENSOR_SPIKE": 0.6593,
+      "SENSOR_FLATLINE": 0.8678,
+      "SENSOR_DRIFT": 0.4337,
+      "GAP": 1.0,
+      "TRUE_DEPLETION": 0.6519
+    },
+    "confusion": {
+      "labels": [
+        "NORMAL",
+        "SENSOR_SPIKE",
+        "SENSOR_FLATLINE",
+        "SENSOR_DRIFT",
+        "GAP",
+        "TRUE_DEPLETION"
+      ],
+      "matrix": [
+        [
+          22361,
+          0,
+          0,
+          561,
+          0,
+          553
+        ],
+        [
+          123,
+          219,
+          0,
+          8,
+          0,
+          0
+        ],
+        [
+          95,
+          0,
+          630,
+          0,
+          0,
+          1
+        ],
+        [
+          3153,
+          0,
+          0,
+          1986,
+          0,
+          172
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          562,
+          0
+        ],
+        [
+          1581,
+          0,
+          0,
+          1037,
+          0,
+          4902
+        ]
+      ]
+    },
+    "n": 37944
   }
 }

@@ -87,3 +87,11 @@ def test_repair_is_causal(disc):
     a, b = a[sid], b[sid]
     np.testing.assert_allclose(a.value_clean_m.iloc[:cut].to_numpy(), b.value_clean_m.iloc[:cut].to_numpy())
     assert (a.label.iloc[:cut].to_numpy() == b.label.iloc[:cut].to_numpy()).all()
+
+
+def test_no_depletion_without_corroboration(disc):
+    """Single station (no neighbors) and no rainfall: even a real-looking ramp must not become TRUE_DEPLETION."""
+    ds = _inject("depletion_linear", 36, n_regions=1, dep_prob=1.0).assign(rainfall_mm=np.nan)
+    r, out = _run(disc, ds, solo=True)
+    assert not (r.label == "TRUE_DEPLETION").any()
+    assert not any(a.escalate.any() for a in out.values())
