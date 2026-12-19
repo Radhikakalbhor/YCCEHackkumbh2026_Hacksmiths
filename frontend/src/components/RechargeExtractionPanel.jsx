@@ -83,7 +83,7 @@ export default function RechargeExtractionPanel({ onSelectStation }) {
                           onClick={() => onSelectStation && onSelectStation(s.station_id)}
                           onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onSelectStation && onSelectStation(s.station_id)}
                         >
-                          <td className="mono" style={{ textDecoration: 'underline' }}>{s.station_id}</td>
+                          <td className="station-link">{s.station_id}</td>
                           <td><span className="chip">{s.resolution}</span></td>
                           <td><span className={`badge ${riskClass(s.risk)}`}>{s.risk}</span></td>
                           <td className="num">{fmt(s.slope_m_per_yr, 3)}</td>

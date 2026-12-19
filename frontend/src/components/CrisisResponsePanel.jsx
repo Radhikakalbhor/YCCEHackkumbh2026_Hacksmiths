@@ -58,7 +58,7 @@ export default function CrisisResponsePanel({ me, lang = 'en', onSelectStation }
     setMsg(''); setErr('')
     try {
       await api(path, { method: 'POST', body })
-      setMsg('Workflow updated.')
+      setMsg('Workflow updated')
       setOfficerId('')
       setIntervention('')
       setK((x) => x + 1)
@@ -149,16 +149,11 @@ export default function CrisisResponsePanel({ me, lang = 'en', onSelectStation }
                 <span className="muted">{String(selected.ts || '').slice(0, 10)}</span>
               </div>
 
-              <div className="row" style={{ gap: 4, flexWrap: 'wrap' }} aria-label="Response lifecycle">
+              <div className="stepper" aria-label="Response lifecycle">
                 {LIFECYCLE.map((s, idx) => (
                   <span
                     key={s.key}
-                    className="chip"
-                    style={{
-                      background: idx <= stageIdx ? 'var(--accent)' : 'var(--surface-2)',
-                      color: idx <= stageIdx ? 'var(--on-accent)' : 'var(--muted)',
-                      borderColor: idx <= stageIdx ? 'var(--accent)' : 'var(--border-soft)',
-                    }}
+                    className={`step-item${idx < stageIdx ? ' done' : idx === stageIdx ? ' active' : ''}`}
                   >
                     {idx + 1}. {s.label}
                   </span>

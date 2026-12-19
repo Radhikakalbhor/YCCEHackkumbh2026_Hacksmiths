@@ -17,7 +17,7 @@ export default function GroundwaterAssistant({ lang = 'en', selectedStation }) {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      text: 'Hello! Ask me about any groundwater station, district risk, 7-day / 1-month / 6-month forecasts, sensor anomalies, alerts, or water conservation.',
+      text: 'Ask about a station, district risk, 7-day / 1-month / 6-month forecast, sensor anomaly, alert, or groundwater recharge measure.',
       sources: [],
     },
   ])
@@ -57,7 +57,8 @@ export default function GroundwaterAssistant({ lang = 'en', selectedStation }) {
   return (
     <div className="card" aria-label="Ask NeerSetu Groundwater Assistant">
       <div className="card-head">
-        <h2>Ask NeerSetu – Your Groundwater Assistant</h2>
+        <h2>Ask NeerSetu</h2>
+        <span className="muted">Groundwater assistant</span>
         <span className="sp" />
         <label className="row" style={{ fontSize: 12 }}>
           <span className="muted">Language</span>
@@ -69,53 +70,33 @@ export default function GroundwaterAssistant({ lang = 'en', selectedStation }) {
         </label>
       </div>
 
-      <div className="row" style={{ marginBottom: 10, gap: 6, flexWrap: 'wrap' }}>
+      <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
         {selectedStation && (
           <button type="button" onClick={() => send(`What is the status and forecast for ${selectedStation}?`)}>
             Ask about {selectedStation}
           </button>
         )}
         {SUGGESTIONS.map((s) => (
-          <button key={s} type="button" style={{ fontSize: 12 }} onClick={() => send(s)} disabled={busy}>
+          <button key={s} type="button" style={{ fontSize: 12, fontWeight: 400 }} onClick={() => send(s)} disabled={busy}>
             {s}
           </button>
         ))}
       </div>
 
-      <div
-        style={{
-          maxHeight: 320,
-          overflowY: 'auto',
-          display: 'grid',
-          gap: 8,
-          padding: 10,
-          borderRadius: 6,
-          background: 'var(--surface-2)',
-          border: '1px solid var(--border-soft)',
-          marginBottom: 10,
-        }}
-      >
+      <div className="chat-log">
         {messages.map((m, i) => (
           <div
             key={i}
-            style={{
-              padding: '8px 10px',
-              borderRadius: 6,
-              background: m.role === 'user' ? 'var(--info-bg)' : 'var(--surface)',
-              border: '1px solid var(--border-soft)',
-              justifySelf: m.role === 'user' ? 'end' : 'stretch',
-              maxWidth: m.role === 'user' ? '85%' : '100%',
-              whiteSpace: 'pre-wrap',
-            }}
+            className={`chat-msg${m.role === 'user' ? ' user' : ''}`}
           >
-            <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 2 }}>
+            <div className="chat-meta">
               {m.role === 'user' ? 'You' : 'NeerSetu Assistant'}
               {m.station && <> · <span className="mono">{m.station}</span></>}
               {m.dateRange && <> · {m.dateRange}</>}
             </div>
             <div>{m.text}</div>
             {m.sources?.length > 0 && (
-              <div className="row" style={{ marginTop: 6, gap: 4 }}>
+              <div className="row" style={{ marginTop: 8, gap: 4 }}>
                 {m.sources.map((src) => (
                   <span key={src} className="chip">{src}</span>
                 ))}
@@ -123,7 +104,7 @@ export default function GroundwaterAssistant({ lang = 'en', selectedStation }) {
             )}
           </div>
         ))}
-        {busy && <div className="muted">Checking Supabase records…</div>}
+        {busy && <div className="muted">Querying database records…</div>}
       </div>
 
       {err && <p className="err" role="alert">{err}</p>}
@@ -137,7 +118,7 @@ export default function GroundwaterAssistant({ lang = 'en', selectedStation }) {
       >
         <input
           style={{ flex: 1, minWidth: 220 }}
-          placeholder="Ask about a station, district, forecast, rainfall, or alerts…"
+          placeholder="Ask about a station, forecast, or alert"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           disabled={busy}

@@ -22,8 +22,8 @@ export default function FieldOfficer() {
   return (
     <div className="officer">
       <div className="card"><h2>My assigned tickets</h2>{msg && <p className="err">{msg}</p>}
-        {queued.length > 0 && <p className="notice">{queued.length} report(s) queued offline — will sync automatically.</p>}
-        {open.length === 0 && <p className="muted">No open assignments.</p>}
+        {queued.length > 0 && <p className="notice">{queued.length} report(s) queued offline — will sync automatically</p>}
+        {open.length === 0 && <p className="muted">No open assignments</p>}
         {open.map((t) => <TicketCard key={t.id} t={t} onDone={(m) => { setMsg(m); setK(k + 1) }} onQueue={(r) => { const q = [...queued, r]; localStorage.setItem(QUEUE, JSON.stringify(q)); setQueued(q) }} />)}
       </div>
       <div className="card"><h2>Completed</h2>
@@ -61,14 +61,25 @@ function TicketCard({ t, onDone, onQueue }) {
     }
   }
   return (
-    <div style={{ borderTop: '1px solid #eee', padding: '8px 0' }}>
-      <b>#{t.id} · {t.station_id}</b> <span className="muted">{t.alert_type} / {t.severity}</span>
-      <div className="muted">Intervention: {t.notes?.implementation?.intervention}</div>
+    <div className="ticket-item">
+      <div><b>#{t.id} · {t.station_id}</b> <span className="muted">{t.alert_type} · {t.severity}</span></div>
+      <div className="muted">Intervention: {t.notes?.implementation?.intervention || '—'}</div>
       <Recommendations ticket={t} />
-      <button onClick={locate}>📍 Get GPS</button> {pos && <span className="muted">{pos.lat.toFixed(5)}, {pos.lon.toFixed(5)} (±{Math.round(pos.acc)} m)</span>}
-      <p><label className="field">Site photo (optional)<input type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></label></p>
-      <p><textarea rows={3} style={{ width: '100%' }} placeholder="What was done on site" value={notes} onChange={(e) => setNotes(e.target.value)} /></p>
-      <button className="primary" disabled={!pos || !notes} onClick={submit}>Submit geo-tagged report</button> {err && <span className="err">{err}</span>}
+      <div className="row">
+        <button type="button" onClick={locate}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10Z" /><circle cx="12" cy="11" r="2.2" />
+          </svg>
+          Get GPS
+        </button>
+        {pos && <span className="muted mono">{pos.lat.toFixed(5)}, {pos.lon.toFixed(5)} (±{Math.round(pos.acc)} m)</span>}
+      </div>
+      <label className="field">Site photo (optional)<input type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></label>
+      <textarea rows={3} style={{ width: '100%' }} placeholder="Summary of work completed on site" value={notes} onChange={(e) => setNotes(e.target.value)} />
+      <div className="row">
+        <button className="primary" disabled={!pos || !notes} onClick={submit}>Submit geo-tagged report</button>
+        {err && <span className="err">{err}</span>}
+      </div>
     </div>
   )
 }

@@ -935,6 +935,231 @@ async def dataset_atal_levels(source_row: int | None = None, year: int | None = 
     return _records(await _db(q))
 
 
+# ------------------------------------------------------------------ read-only demo mode (imported datasets only)
+@app.get("/demo/stations")
+async def demo_stations(limit: int = 24, c: dict = Depends(need("view_map"))):
+    """Real imported stations with persisted QC-validated readings, ordered by data richness.
+    Strictly read-only: queries only existing PostgreSQL tables; never invents or modifies records."""
+    lim = min(max(limit, 1), 100)
+
+    def q(cn):
+        rows = cn.execute("""
+            SELECT s.station_id, s.name, s.district, s.state, s.lat, s.lon,
+                   s.unit, s.level_kind, s.resolution,
+                   (SELECT min(r.ts) FROM readings_raw r WHERE r.station_id = s.station_id) AS date_min,
+                   (SELECT max(r.ts) FROM readings_raw r WHERE r.station_id = s.station_id) AS date_max,
+                   (SELECT count(*) FROM readings_raw r WHERE r.station_id = s.station_id) AS raw_count,
+                   (SELECT count(*) FROM readings_clean cl WHERE cl.station_id = s.station_id) AS clean_count,
+                   (SELECT count(*) FROM qc_events q WHERE q.station_id = s.station_id) AS qc_event_count,
+                   (SELECT count(*) FROM qc_events q WHERE q.station_id = s.station_id AND q.label = 'TRUE_DEPLETION') AS true_depletion_count,
+                   (SELECT count(*) FROM alerts a WHERE a.station_id = s.station_id) AS alert_count,
+                   (SELECT count(*) FROM alerts a WHERE a.station_id = s.station_id AND a.status = 'OPEN') AS open_alert_count,
+                   (SELECT count(*) FROM forecasts f WHERE f.station_id = s.station_id) AS forecast_count
+            FROM stations s
+            WHERE s.resolution != 'seasonal'
+              AND EXISTS (SELECT 1 FROM readings_clean cl WHERE cl.station_id = s.station_id)
+            ORDER BY open_alert_count DESC, true_depletion_count DESC, qc_event_count DESC, raw_count DESC
+            LIMIT %s
+        """, (lim,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            for k in ("date_min", "date_max"):
+                if d.get(k) is not None:
+                    d[k] = str(d[k])
+            for k in ("lat", "lon"):
+                if d.get(k) is not None:
+                    d[k] = float(d[k])
+            out.append(d)
+        return {
+            "read_only": True,
+            "synthetic_data": False,
+            "external_sources": False,
+            "source_tables": ["stations", "readings_raw", "readings_clean", "qc_events", "alerts", "forecasts"],
+            "stations": out,
+        }
+
+    return await _db(q)
+
+
+@app.get("/demo/station/{station_id}")
+async def demo_station_detail(station_id: str, limit: int = 500, c: dict = Depends(need("view_map"))):
+    """Strictly read-only trace for one real imported station with full provenance metadata."""
+    lim = min(max(limit, 50), 2000)
+
+    def q(cn):
+        st = cn.execute(
+            "SELECT station_id, name, district, state, lat, lon, unit, level_kind, resolution, cadence_s, meta "
+            "FROM stations WHERE station_id = %s",
+            (station_id,),
+        ).fetchone()
+        if not st:
+            raise HTTPException(404, f"station not found: {station_id}")
+        station = dict(st)
+        for k in ("lat", "lon"):
+            if station.get(k) is not None:
+                station[k] = float(station[k])
+        if isinstance(station.get("meta"), str):
+            try:
+                station["meta"] = json.loads(station["meta"])
+            except Exception:
+                pass
+
+        stats = cn.execute("""
+            SELECT
+                (SELECT count(*) FROM readings_raw WHERE station_id = %s) AS raw_count,
+                (SELECT min(ts) FROM readings_raw WHERE station_id = %s) AS date_min,
+                (SELECT max(ts) FROM readings_raw WHERE station_id = %s) AS date_max,
+                (SELECT count(*) FROM readings_raw WHERE station_id = %s AND rainfall_mm IS NOT NULL) AS rainfall_non_null,
+                (SELECT count(*) FROM readings_clean WHERE station_id = %s) AS clean_count,
+                (SELECT count(*) FROM forecasts WHERE station_id = %s) AS forecast_count
+        """, (station_id,) * 6).fetchone()
+        st_counts = {k: (str(v) if k in ("date_min", "date_max") and v is not None else v) for k, v in dict(stats).items()}
+
+        # Source records sample + chronological downsampled series preserving real values and timestamps
+        raw_sources = [r[0] for r in cn.execute(
+            "SELECT DISTINCT source FROM readings_raw WHERE station_id = %s AND source IS NOT NULL LIMIT 10",
+            (station_id,),
+        ).fetchall()]
+
+        series_rows = cn.execute("""
+            SELECT cl.ts, cl.value_raw_m, cl.value_clean_m, cl.label, cl.provisional, cl.confidence,
+                   cl.repaired, r.value_original, r.unit_original, r.source
+            FROM readings_clean cl
+            LEFT JOIN readings_raw r ON r.station_id = cl.station_id AND r.ts = cl.ts
+            WHERE cl.station_id = %s
+            ORDER BY cl.ts ASC
+        """, (station_id,)).fetchall()
+        total_series = len(series_rows)
+        if total_series > lim:
+            step = total_series / lim
+            sampled = [series_rows[min(int(i * step), total_series - 1)] for i in range(lim - 1)]
+            sampled.append(series_rows[-1])
+        else:
+            sampled = series_rows
+
+        series = []
+        for r in sampled:
+            series.append({
+                "ts": str(r["ts"]),
+                "value_raw_m": float(r["value_raw_m"]) if r["value_raw_m"] is not None else None,
+                "value_clean_m": float(r["value_clean_m"]) if r["value_clean_m"] is not None else None,
+                "value_original": float(r["value_original"]) if r["value_original"] is not None else None,
+                "unit_original": r["unit_original"],
+                "source": r["source"],
+                "label": r["label"],
+                "provisional": bool(r["provisional"]) if r["provisional"] is not None else None,
+                "confidence": float(r["confidence"]) if r["confidence"] is not None else None,
+                "repaired": bool(r["repaired"]) if r["repaired"] is not None else None,
+            })
+
+        qc_counts = [
+            {"label": r["label"], "count": int(r["n"])}
+            for r in cn.execute(
+                "SELECT label, count(*) AS n FROM qc_events WHERE station_id = %s GROUP BY label ORDER BY n DESC",
+                (station_id,),
+            ).fetchall()
+        ]
+        qc_events = [
+            {
+                "id": r["id"],
+                "ts": str(r["ts"]),
+                "layer": r["layer"],
+                "label": r["label"],
+                "provisional": bool(r["provisional"]) if r["provisional"] is not None else None,
+                "why": r["why"],
+            }
+            for r in cn.execute(
+                "SELECT id, ts, layer, label, provisional, why FROM qc_events "
+                "WHERE station_id = %s ORDER BY ts DESC LIMIT 25",
+                (station_id,),
+            ).fetchall()
+        ]
+
+        alerts = [
+            {
+                "id": r["id"],
+                "ts": str(r["ts"]),
+                "alert_type": r["alert_type"],
+                "severity": r["severity"],
+                "status": r["status"],
+                "message": r["message"],
+            }
+            for r in cn.execute(
+                "SELECT id, ts, alert_type, severity, status, message FROM alerts "
+                "WHERE station_id = %s ORDER BY ts DESC LIMIT 25",
+                (station_id,),
+            ).fetchall()
+        ]
+
+        ar = cn.execute("SELECT * FROM station_analytics WHERE station_id = %s", (station_id,)).fetchone()
+        analytics = None
+        if ar:
+            ad = dict(ar)
+            if isinstance(ad.get("payload"), str):
+                try:
+                    analytics = json.loads(ad["payload"])
+                except Exception:
+                    analytics = None
+            elif isinstance(ad.get("payload"), dict):
+                analytics = ad["payload"]
+            if analytics is None:
+                analytics = {k: (str(v) if k == "computed_at" and v is not None else v) for k, v in ad.items() if k != "payload"}
+
+        forecasts = [
+            {
+                "horizon": r["horizon"],
+                "target_ts": str(r["target_ts"]) if r.get("target_ts") is not None else None,
+                "model": r.get("model"),
+                "yhat_depth_m": float(r["yhat"]) if r.get("yhat") is not None else None,
+                "lo": float(r["lo"]) if r.get("lo") is not None else None,
+                "hi": float(r["hi"]) if r.get("hi") is not None else None,
+            }
+            for r in [dict(x) for x in cn.execute(
+                "SELECT horizon, target_ts, model, yhat, lo, hi FROM forecasts "
+                "WHERE station_id = %s ORDER BY target_ts DESC LIMIT 20",
+                (station_id,),
+            ).fetchall()]
+        ]
+
+        return {
+            "read_only": True,
+            "synthetic_data": False,
+            "external_sources": False,
+            "station": station,
+            "counts": st_counts,
+            "raw_sources": raw_sources,
+            "series_total": total_series,
+            "series_returned": len(series),
+            "series": series,
+            "qc_counts": qc_counts,
+            "qc_events": qc_events,
+            "alerts": alerts,
+            "analytics": analytics,
+            "persisted_forecasts": forecasts,
+            "missing_data": {
+                "rainfall_in_groundwater_dataset": st_counts["rainfall_non_null"] == 0,
+                "rainfall_reason": (
+                    "readings_raw.rainfall_mm has 0 non-null values for this station; "
+                    "rainfall-dependent recharge and lag metrics are unavailable"
+                ),
+                "extraction_volumes_available": False,
+                "extraction_reason": "Official annual extraction volume and extractable resource datasets are not imported",
+                "aquifer_metadata_available": False,
+                "norms_verified": False,
+            },
+            "provenance": {
+                "historical_observation": "readings_raw (ts, value_original, unit_original, value_m, source)",
+                "qc_classification": "readings_clean (value_raw_m, value_clean_m, label, repaired) and qc_events (ts, layer, label, why)",
+                "analytical_result": "station_analytics and alerts (alert_type, severity, status, message)",
+                "model_forecast": "forecasts (horizon, target_ts, model, yhat, lo, hi) and GET /forecasts/{station_id}/compare",
+                "station_metadata": "stations (station_id, name, district, state, lat, lon, unit, level_kind, resolution)",
+            },
+        }
+
+    return await _db(q)
+
+
 # ------------------------------------------------------------------ weather intelligence (precomputed reads only)
 from backend.api.weather_api import build as _weather_router  # noqa: E402
 

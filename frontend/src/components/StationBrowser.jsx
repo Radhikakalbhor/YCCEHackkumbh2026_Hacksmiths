@@ -23,9 +23,14 @@ export function SummaryStrip({ refreshKey }) {
         <div className="bar-stack" role="img" aria-label={RISK_ORDER.map((k) => `${k} ${s.risk?.[k] || 0}`).join(', ')}>
           {RISK_ORDER.map((k) => s.risk?.[k] ? <span key={k} style={{ width: `${(100 * s.risk[k]) / total}%`, background: RISK_COLORS[k] }} /> : null)}
         </div>
-        <div className="row" style={{ marginTop: 6, gap: 6 }}>
-          {RISK_ORDER.map((k) => <span key={k} className={`badge ${riskClass(k)}`}>{k} {s.risk?.[k] || 0}</span>)}
-          {s.risk?.['(not analysed)'] ? <span className="badge none">not analysed {s.risk['(not analysed)']}</span> : null}
+        <div className="row" style={{ marginTop: 8, gap: 12, fontSize: 12 }}>
+          {RISK_ORDER.map((k) => (
+            <span key={k} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--fg-2)' }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: RISK_COLORS[k] }} />
+              {k} <span className="mono muted">{(s.risk?.[k] || 0).toLocaleString()}</span>
+            </span>
+          ))}
+          {s.risk?.['(not analysed)'] ? <span className="muted">Not analysed <span className="mono">{s.risk['(not analysed)'].toLocaleString()}</span></span> : null}
         </div>
       </div>
       {s.stations === 0 && <div className="empty" style={{ gridColumn: '1 / -1' }}>No data ingested yet. Upload a DWLR or seasonal survey file to run the pipeline.</div>}

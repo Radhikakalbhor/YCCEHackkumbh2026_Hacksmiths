@@ -105,7 +105,7 @@ export default function QcValidationPanel({ onSelectStation, selectedStation }) 
                       onClick={() => onSelectStation && onSelectStation(e.station_id)}
                       onKeyDown={(ev) => (ev.key === 'Enter' || ev.key === ' ') && onSelectStation && onSelectStation(e.station_id)}
                     >
-                      <td className="mono" style={{ textDecoration: 'underline' }}>{e.station_id}</td>
+                      <td className="station-link">{e.station_id}</td>
                       <td className="mono">{String(e.ts || '').slice(0, 16)}</td>
                       <td><span className="chip">{e.layer}</span></td>
                       <td><span className="chip" style={{ color: LABEL_COLORS[e.label] }}>{e.label}</span></td>

@@ -76,6 +76,6 @@ export function Exports({ stationId, csv = true, pdf = true }) {
 
 export function Recommendations({ ticket }) {
   const ds = ticket?.notes?.decision_support?.recommendations || ticket?.notes?.suggested_recommendations || []
-  if (!ds.length) return <p className="muted">No recommendations yet.</p>
+  if (!ds.length) return <p className="muted">No recommendations yet</p>
   return <ul className="reasons">{ds.map((r, i) => <li key={i}>{r.text_translated || r.text}{r.offline_mode && <span className="chip" style={{ marginLeft: 6 }}>offline mode</span>}</li>)}</ul>
 }

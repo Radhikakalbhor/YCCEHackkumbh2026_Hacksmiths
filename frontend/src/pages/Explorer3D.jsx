@@ -99,10 +99,9 @@ function syncWellMarkers(map, wells, markersRef, onSelect) {
   for (const w of wells) {
     const tag = document.createElement('button')
     tag.type = 'button'
-    tag.className = `badge ${riskClass(w.risk)}`
+    tag.className = `badge explorer-tag ${riskClass(w.risk)}`
     tag.textContent = w.risk
     tag.title = `${w.station_id} · ${w.risk} · ${w.open_alerts ?? 0} open alert(s)`
-    tag.style.cssText = 'font-size:10px;padding:0 5px;background:rgba(255,255,255,0.92);box-shadow:0 1px 2px rgba(0,0,0,0.2);cursor:pointer;transform:translateY(-14px)'
     tag.addEventListener('click', (e) => { e.stopPropagation(); onSelect(w.station_id) })
     const mk = new maplibregl.Marker({ element: tag, anchor: 'bottom' }).setLngLat([w.lon, w.lat]).addTo(map)
     markersRef.current.push(mk)
@@ -211,7 +210,6 @@ export default function Explorer3D() {
           <label key={k} className={`badge ${riskClass(k)}`} style={{ opacity: riskOn.has(k) ? 1 : 0.4, cursor: 'pointer' }}>
             <input type="checkbox" checked={riskOn.has(k)} onChange={() => toggle(k)} style={{ marginRight: 4 }} />{k} ({counts[k] || 0})
           </label>))}
-        <span className="chip"><span className="qc-dot" /> QC-flagged outline</span>
         <span className="sp" style={{ flex: 1 }} />
         {stations && <span className="muted">{view.plotted.length.toLocaleString()} of {all.plotted.length.toLocaleString()} wells with coordinates shown · {all.missing.length.toLocaleString()} without coordinates</span>}
       </div>
