@@ -991,6 +991,8 @@ async def dataset_atal_levels(source_row: int | None = None, year: int | None = 
 # ------------------------------------------------------------------ weather intelligence (precomputed reads only)
 from backend.api.weather_api import build as _weather_router  # noqa: E402
 from backend.api.rainwater_api import build as _rainwater_router  # noqa: E402
+from backend.api.lstm_api import build as _lstm_router  # noqa: E402
 
 app.include_router(_weather_router(need, claims, _db, _records))
 app.include_router(_rainwater_router(need, claims, _db, _records))
+app.include_router(_lstm_router(need, claims, _db, _records))

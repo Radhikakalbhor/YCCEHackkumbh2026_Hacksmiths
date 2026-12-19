@@ -41,7 +41,8 @@ Linux/Docker: `docker compose up` (Makefile targets mirror run.ps1).
 `WS /ws/events` (pipeline steps, alerts) · `POST /auth/login` · `GET /map` · `GET /stations/{id}/series` ·
 `GET /alerts?lang=mr` · ticket transitions `POST /tickets/{id}/{decision_support|assign|report|close}` ·
 `GET /export/{id}.csv|.pdf` · Rainwater Planner `POST /rainwater/{calculate|assessments|interventions}` &
-`GET /rainwater/{layers|nearby-stations|interventions/{id}/performance}` (see [docs/RAINWATER_HARVESTING.md](docs/RAINWATER_HARVESTING.md)).
+`GET /rainwater/{layers|nearby-stations|interventions/{id}/performance}` (see [docs/RAINWATER_HARVESTING.md](docs/RAINWATER_HARVESTING.md)) ·
+AI LSTM Prediction `GET /forecast/lstm/{status|stations|metrics|predict|history}` & `POST /forecast/lstm/train` (see [docs/LSTM_FORECASTING.md](docs/LSTM_FORECASTING.md)).
 
 ## Configuration (env)
 `NEERSETU_DB`, `NEERSETU_JWT_SECRET`, `NEERSETU_LLM` (default qwen2.5:3b), `OLLAMA_URL`,

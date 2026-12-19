@@ -7,6 +7,7 @@ import FieldOfficer from './pages/FieldOfficer.jsx'
 import GradientWaves from './components/GradientWaves.jsx'
 const Explorer3D = lazy(() => import('./pages/Explorer3D.jsx'))
 const RainwaterPlanner = lazy(() => import('./pages/RainwaterPlanner.jsx'))
+const LstmDashboard = lazy(() => import('./pages/LstmDashboard.jsx'))
 
 function CommonBackground() {
   return (
@@ -33,7 +34,7 @@ function CommonBackground() {
 }
 
 const PAGES = { POLICYMAKER: Policymaker, RESEARCHER: Researcher, WATER_MANAGER: WaterManager, FIELD_OFFICER: FieldOfficer }
-const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks', EXPLORER: '3D Groundwater Explorer', RWH: 'Rainwater Harvesting & Recharge Planner' }
+const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks', EXPLORER: '3D Groundwater Explorer', RWH: 'Rainwater Harvesting & Recharge Planner', LSTM: 'AI Groundwater Prediction (LSTM)' }
 const explorer = <Suspense fallback={<div className="muted">Loading map…</div>}><Explorer3D /></Suspense>
 
 const Logo = () => (
@@ -78,6 +79,12 @@ const NAV_ICONS = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
       <path d="M7 20h10" />
+    </svg>
+  ),
+  LSTM: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="2 18 7 12 11 15 16 7 22 10" />
+      <circle cx="16" cy="7" r="2" />
     </svg>
   ),
   LANG: (
@@ -136,9 +143,11 @@ export default function App() {
   const roles = me.role === 'ADMIN' ? Object.keys(PAGES) : [me.role]
   const exploring = view === 'EXPLORER'
   const planningRwh = view === 'RWH'
+  const predictingLstm = view === 'LSTM'
   const role = view && roles.includes(view) ? view : roles[0]
   const Page = PAGES[role]
   const rwhPage = <Suspense fallback={<div className="muted">Loading Rainwater Planner…</div>}><RainwaterPlanner me={me} lang={lang} /></Suspense>
+  const lstmPage = <Suspense fallback={<div className="muted">Loading AI Prediction (LSTM)…</div>}><LstmDashboard me={me} onOpenRainwater={() => setView('RWH')} /></Suspense>
   if (role === 'FIELD_OFFICER' && roles.length === 1) {          // mobile-first PWA: no sidebar
     return (
       <>
@@ -186,12 +195,21 @@ export default function App() {
             <span className="nav-ico">{NAV_ICONS.RWH}</span>
             <span className="nav-label">{TITLES.RWH}</span>
           </button>
+          <button
+            className="nav-item"
+            title={TITLES.LSTM}
+            aria-current={predictingLstm ? 'page' : undefined}
+            onClick={() => setView('LSTM')}
+          >
+            <span className="nav-ico">{NAV_ICONS.LSTM}</span>
+            <span className="nav-label">{TITLES.LSTM}</span>
+          </button>
           {roles.map((r) => (
             <button
               key={r}
               className="nav-item"
               title={TITLES[r]}
-              aria-current={!exploring && !planningRwh && r === role ? 'page' : undefined}
+              aria-current={!exploring && !planningRwh && !predictingLstm && r === role ? 'page' : undefined}
               onClick={() => setView(r)}
             >
               <span className="nav-ico">{NAV_ICONS[r]}</span>
@@ -229,8 +247,8 @@ export default function App() {
         </div>
       </aside>
       <main className="content">
-        <div className="page-head"><h1>{TITLES[exploring ? 'EXPLORER' : planningRwh ? 'RWH' : role]}</h1></div>
-        {exploring ? explorer : planningRwh ? rwhPage : <Page me={me} lang={lang} />}
+        <div className="page-head"><h1>{TITLES[exploring ? 'EXPLORER' : planningRwh ? 'RWH' : predictingLstm ? 'LSTM' : role]}</h1></div>
+        {exploring ? explorer : planningRwh ? rwhPage : predictingLstm ? lstmPage : <Page me={me} lang={lang} />}
       </main>
     </div>
     </>
