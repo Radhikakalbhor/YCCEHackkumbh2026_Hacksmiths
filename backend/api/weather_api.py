@@ -218,9 +218,9 @@ def build(need, claims, _db, _records) -> APIRouter:
                 out["available"] = False
                 out["why"] = m["method"]
                 return out
-            ind = pd.read_sql_query("SELECT DISTINCT ON (indicator) indicator, as_of, value, definition, "
+            ind = pd.read_sql_query("SELECT indicator, as_of, value, definition, "
                                     + ", ".join(PROV) + " FROM weather_indicators WHERE cell_id=%s "
-                                    "ORDER BY indicator, as_of DESC", cn, params=(m["cell_id"],))
+                                    "ORDER BY indicator, as_of DESC", cn, params=(m["cell_id"],)).drop_duplicates("indicator")
             out["indicators"] = _records(ind)
             for a in ("weather_stress", "rain_response_lag", "seasonal_weather_level"):
                 s = _stored(cn, "station", station_id, a)

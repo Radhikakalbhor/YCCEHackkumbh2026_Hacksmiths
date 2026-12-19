@@ -14,19 +14,37 @@ from backend.qc.train import training_set
 
 
 def evaluate(disc, types, regime, seeds, **kw) -> dict:
-    from sklearn.metrics import classification_report, f1_score
+    from sklearn.metrics import classification_report, confusion_matrix, f1_score
+    from backend.qc.discriminator import C
+    from backend.qc.features import CONF_FEATURES, PROV_FEATURES
 
     k = disc.k
-    from sklearn.metrics import confusion_matrix
-
     P, Cf, L, T, J = training_set(seeds, k, regime=regime, types=types, with_inj=True, **kw)
     ok = Cf["p_dev"].notna() | (L != "NORMAL")             # positions with a full confirmation window
-    pred = disc.classify(P[ok].reset_index(drop=True), Cf[ok].reset_index(drop=True), explain=False)
+    P_ok, Cf_ok = P[ok].reset_index(drop=True), Cf[ok].reset_index(drop=True)
+    L_ok, T_ok, J_ok = L[ok].reset_index(drop=True), T[ok].reset_index(drop=True), J[ok].reset_index(drop=True)
+    pred = disc.classify(P_ok, Cf_ok, explain=False)
     # classify() treats the last k rows of the frame as provisional; score confirmed decisions only
     m = ~pred["provisional"].to_numpy()
-    y_true, y_pred = L[ok].to_numpy()[m], pred["label"].to_numpy()[m]
-    ft = T[ok].to_numpy()[m]
-    inj = J[ok].to_numpy()[m]
+    y_true, y_pred = L_ok.to_numpy()[m], pred["label"].to_numpy()[m]
+    ft = T_ok.to_numpy()[m]
+    inj = J_ok.to_numpy()[m]
+    # Fault-to-depletion audit across stages: (1) prov_raw, (2) conf_raw (after k-confirm, before gates),
+    # (3) conf_gated (after k-confirm + corroboration & physical gates)
+    fault_classes = ["SENSOR_SPIKE", "SENSOR_FLATLINE", "SENSOR_DRIFT", "GAP"]
+    fault_mask = np.isin(y_true, fault_classes)
+    n_faults = int(fault_mask.sum())
+    td = C["TRUE_DEPLETION"]
+    prov_raw = disc.prov_model.predict_proba(P_ok.iloc[np.flatnonzero(m)][PROV_FEATURES]).argmax(1) == td
+    conf_raw = disc.conf_model.predict_proba(Cf_ok.iloc[np.flatnonzero(m)][CONF_FEATURES]).argmax(1) == td
+    conf_gated = y_pred == "TRUE_DEPLETION"
+
+    def _stage_stats(mask_arr: np.ndarray) -> dict:
+        n_bad = int(mask_arr[fault_mask].sum())
+        by_cls = {fc: int(mask_arr[y_true == fc].sum()) for fc in fault_classes}
+        return {"faults_as_true_depletion": n_bad, "total_faults": n_faults,
+                "rate": round(n_bad / max(n_faults, 1), 6), "by_class": by_cls}
+
     per_type = {}
     for t in sorted(set(ft) - {""}):
         sel = ft == t
@@ -42,6 +60,11 @@ def evaluate(disc, types, regime, seeds, **kw) -> dict:
         "recall_by_fault_type": per_type,
         "recall_detectable": det_recall,
         "confusion": {"labels": CLASSES, "matrix": confusion_matrix(y_true, y_pred, labels=CLASSES).tolist()},
+        "fault_to_depletion_audit": {
+            "before_confirmation_and_gates": _stage_stats(prov_raw),
+            "after_confirmation_before_gates": _stage_stats(conf_raw),
+            "after_confirmation_and_gates": _stage_stats(conf_gated),
+        },
         "n": int(m.sum()),
     }
 

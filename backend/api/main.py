@@ -180,6 +180,17 @@ async def upload(file: UploadFile = File(...), station_id: str | None = Form(Non
         raise HTTPException(422, str(e))
 
 
+@app.post("/demo/judge_scenario", dependencies=[Depends(need("run_pipeline"))])
+async def load_judge_scenario(lang: str = "en"):
+    """Run the reproducible Task 1 judge_scenario.csv fixture through the real 9-step orchestrator."""
+    from backend import config
+
+    p = config.ROOT / "data" / "demo" / "judge_scenario.csv"
+    if not p.exists():
+        raise HTTPException(404, "data/demo/judge_scenario.csv not found")
+    return await STATE["orch"].run_bytes(p.read_bytes(), p.name, _publish, source="judge_demo", lang=lang, run_rag=True)
+
+
 @app.post("/ingest", dependencies=[Depends(ingest_guard)])
 async def ingest(payload: Any = Body(...), station_id: str | None = None, unit: str | None = None, lang: str = "en"):
     try:
@@ -392,7 +403,14 @@ async def station_analytics(station_id: str, c: dict = Depends(need("view_map"))
         if a is None:
             return {"station": st, "analytics": None,
                     "why_empty": "no analytics yet: needs ≥30 QC-valid days (DWLR) or a processed seasonal file"}
-        return {"station": st, "analytics": json.loads(a[0]), "computed_at": a[1]}
+        payload = json.loads(a[0])
+        if st.get("resolution") != "seasonal":
+            from backend.analytics.recharge import load_norms, match_cgwb_assessment
+            payload.setdefault("stage_is_proxy", True)
+            payload.setdefault("norms_verified", bool(load_norms().get("_verified", False)))
+            if "cgwb_annual_assessment" not in payload:
+                payload["cgwb_annual_assessment"] = match_cgwb_assessment(st.get("district"), st["meta"].get("block"))
+        return {"station": st, "analytics": payload, "computed_at": a[1]}
     return await _db(q)
 
 
@@ -475,14 +493,18 @@ async def alerts(status: str | None = None, lang: str = "en", c: dict = Depends(
         sql = "SELECT * FROM alerts" + (" WHERE status=?" if status else "") + " ORDER BY id DESC LIMIT 500"
         df = pd.read_sql_query(sql, cn, params=(status,) if status else ())
         tr = Translator(cn)
-        texts = []
+        texts, offlines = [], []
         for m in df["message"]:
             try:
                 j = json.loads(m)
-                texts.append(tr.render_alert(j["template"], j["params"], lang)["text"])
+                res = tr.render_alert(j["template"], j["params"], lang)
+                texts.append(res["text"])
+                offlines.append(bool(res.get("offline_mode")))
             except Exception:  # noqa: BLE001
                 texts.append(m)
+                offlines.append(False)
         df["text"] = texts
+        df["offline_mode"] = offlines
         return df
     return _records(await _db(q))
 
@@ -594,9 +616,11 @@ async def metrics(c: dict = Depends(need("view_metrics"))):
 
 @app.get("/norms")
 async def norms():
-    from backend.analytics.recharge import load_norms
+    from backend.analytics.recharge import load_cgwb_assessment, load_norms
     n = load_norms()
-    return {"verified": bool(n.get("_verified")), "notice": n.get("_comment"), "norms": n}
+    return {"verified": bool(n.get("_verified")), "stage_is_proxy": True,
+            "cgwb_assessment_loaded": load_cgwb_assessment() is not None,
+            "notice": n.get("_comment"), "norms": n}
 
 
 @app.get("/analytics/summary")
@@ -716,7 +740,15 @@ def _wf(fn):
 @app.get("/tickets")
 async def tickets(c: dict = Depends(claims)):
     def q(cn):
-        sql = ("SELECT t.*, a.station_id, a.alert_type, a.severity FROM tickets t LEFT JOIN alerts a ON a.id=t.alert_id")
+        sql = ("SELECT t.*, "
+               "COALESCE(a.station_id, (SELECT rs.station_id FROM rainwater_intervention_stations rs "
+               "WHERE rs.intervention_id=t.rainwater_intervention_id ORDER BY rs.distance_km LIMIT 1), "
+               "CASE WHEN t.rainwater_intervention_id IS NOT NULL THEN 'RW#' || CAST(t.rainwater_intervention_id AS TEXT) END) AS station_id, "
+               "COALESCE(a.alert_type, CASE WHEN t.source_type='rainwater' THEN 'rainwater' END) AS alert_type, "
+               "COALESCE(a.severity, CASE WHEN t.source_type='rainwater' THEN 'Watch' END) AS severity, "
+               "COALESCE(s.lat, ri.lat) AS station_lat, COALESCE(s.lon, ri.lon) AS station_lon "
+               "FROM tickets t LEFT JOIN alerts a ON a.id=t.alert_id LEFT JOIN stations s ON s.station_id=a.station_id "
+               "LEFT JOIN rainwater_interventions ri ON ri.id=t.rainwater_intervention_id")
         if auth.can(c["role"], "view_tickets"):
             df = pd.read_sql_query(sql + " ORDER BY t.id DESC", cn)
         elif auth.can(c["role"], "view_own_tickets"):
@@ -726,6 +758,21 @@ async def tickets(c: dict = Depends(claims)):
         else:
             raise auth.AuthError("no ticket access")
         df["notes"] = df["notes"].map(lambda n: json.loads(n) if n else {})
+        locs = []
+        for n, la, lo in zip(df["notes"], df["station_lat"], df["station_lon"]):
+            loc_dict = n.get("location") if isinstance(n, dict) else None
+            c_lat = loc_dict.get("lat") if isinstance(loc_dict, dict) else None
+            c_lon = loc_dict.get("lon") if isinstance(loc_dict, dict) else None
+            use_lat = c_lat if c_lat is not None else la
+            use_lon = c_lon if c_lon is not None else lo
+            if W._valid_coord(use_lat, use_lon):
+                locs.append({"lat": round(float(use_lat), 6), "lon": round(float(use_lon), 6), "status": "available"})
+            else:
+                locs.append({"lat": None, "lon": None, "status": "location unavailable"})
+        df["lat"] = [x["lat"] for x in locs]
+        df["lon"] = [x["lon"] for x in locs]
+        df["location_status"] = [x["status"] for x in locs]
+        df = df.drop(columns=["station_lat", "station_lon"])
         return df
     try:
         return _records(await _db(q))
@@ -784,6 +831,12 @@ async def t_report(tid: int, body: dict = Body(...), c: dict = Depends(claims)):
     return await _wf(lambda cn: W.submit_report(cn, tid, c, float(body["lat"]), float(body["lon"]),
                                                 body.get("ts") or pd.Timestamp.now(tz="UTC").isoformat(),
                                                 body.get("notes", ""), body.get("photo_path")))()
+
+
+@app.post("/reports/{report_id}/photo")
+async def r_photo(report_id: int, file: UploadFile = File(...), c: dict = Depends(claims)):
+    content = await file.read()
+    return await _wf(lambda cn: W.attach_report_photo(cn, report_id, c, content, file.content_type))()
 
 
 @app.post("/tickets/{tid}/close")
@@ -937,5 +990,7 @@ async def dataset_atal_levels(source_row: int | None = None, year: int | None = 
 
 # ------------------------------------------------------------------ weather intelligence (precomputed reads only)
 from backend.api.weather_api import build as _weather_router  # noqa: E402
+from backend.api.rainwater_api import build as _rainwater_router  # noqa: E402
 
 app.include_router(_weather_router(need, claims, _db, _records))
+app.include_router(_rainwater_router(need, claims, _db, _records))

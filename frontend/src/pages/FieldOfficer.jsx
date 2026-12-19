@@ -63,6 +63,7 @@ function TicketCard({ t, onDone, onQueue }) {
   return (
     <div className="ticket-item">
       <div><b>#{t.id} · {t.station_id}</b> <span className="muted">{t.alert_type} · {t.severity}</span></div>
+      <div className="muted">Station location: {t.location_status === 'available' && t.lat != null && t.lon != null ? `${Number(t.lat).toFixed(5)}, ${Number(t.lon).toFixed(5)}` : 'location unavailable'}</div>
       <div className="muted">Intervention: {t.notes?.implementation?.intervention || '—'}</div>
       <Recommendations ticket={t} />
       <div className="row">
@@ -74,7 +75,7 @@ function TicketCard({ t, onDone, onQueue }) {
         </button>
         {pos && <span className="muted mono">{pos.lat.toFixed(5)}, {pos.lon.toFixed(5)} (±{Math.round(pos.acc)} m)</span>}
       </div>
-      <label className="field">Site photo (optional)<input type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></label>
+      <label className="field">Site photo (optional, PNG/JPEG/WEBP, ≤5 MB)<input type="file" accept="image/png,image/jpeg,image/webp" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></label>
       <textarea rows={3} style={{ width: '100%' }} placeholder="Summary of work completed on site" value={notes} onChange={(e) => setNotes(e.target.value)} />
       <div className="row">
         <button className="primary" disabled={!pos || !notes} onClick={submit}>Submit geo-tagged report</button>

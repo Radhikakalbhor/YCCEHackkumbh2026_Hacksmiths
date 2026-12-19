@@ -245,8 +245,8 @@ def snapshots(conn, job: Job) -> None:
     m = store.read(conn, "SELECT station_id, cell_id, district, dataset FROM weather_station_cell WHERE cell_id IS NOT NULL")
     last = conn.execute("SELECT MAX(issued_at) FROM weather_forecast").fetchone()[0]
     fc = store.read(conn, "SELECT * FROM weather_forecast WHERE issued_at=%s", (last,)) if last else pd.DataFrame()
-    ind = store.read(conn, "SELECT DISTINCT ON (cell_id, indicator) * FROM weather_indicators "
-                           "ORDER BY cell_id, indicator, as_of DESC")
+    ind = store.read(conn, "SELECT * FROM weather_indicators "
+                           "ORDER BY cell_id, indicator, as_of DESC").drop_duplicates(["cell_id", "indicator"])
     rows = []
     regions = {"ALL": m}
     regions.update({d: g for d, g in m.groupby("district") if d})

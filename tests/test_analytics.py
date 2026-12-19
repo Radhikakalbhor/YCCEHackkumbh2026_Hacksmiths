@@ -37,3 +37,13 @@ def test_wtf_and_stage_and_risk():
     assert A.classify_risk(40, -0.2, 30, -0.01).level == "Low"
     out = A.analyze_station(_station())
     assert out["risk"].level in {"Low", "Moderate", "High", "Critical"}
+    assert "proxy" in " ".join(r.reasons).lower()
+
+
+def test_cgwb_assessment_optional_loader(tmp_path):
+    assert A.load_cgwb_assessment() is None
+    assert A.match_cgwb_assessment("Nagpur") is None
+    p = tmp_path / "cgwb_block_assessment.csv"
+    p.write_text("district,block,stage_pct,category\nNagpur,Saoner,92.5,Critical\n", encoding="utf-8")
+    m = A.match_cgwb_assessment("Nagpur", "Saoner", data_dir=tmp_path)
+    assert m is not None and m["category"] == "Critical" and m["source"] == "cgwb_annual_assessment"

@@ -11,8 +11,8 @@ def weather_fields(conn, station_id: str) -> dict:
         if not row or row[0] is None:
             return {}
         cid = row[0]
-        ind = dict(conn.execute("SELECT DISTINCT ON (indicator) indicator, value FROM weather_indicators WHERE cell_id=? "
-                                "AND quality <> 'MISSING' ORDER BY indicator, as_of DESC", (cid,)).fetchall())
+        ind = dict(conn.execute("SELECT indicator, value FROM weather_indicators WHERE cell_id=? "
+                                "AND quality <> 'MISSING' ORDER BY indicator, as_of ASC", (cid,)).fetchall())
         ws = conn.execute("SELECT payload FROM weather_gw_analytics WHERE scope='station' AND key=? AND "
                           "analysis='weather_stress'", (station_id,)).fetchone()
     except Exception:  # noqa: BLE001 - weather is optional context; never block a recommendation

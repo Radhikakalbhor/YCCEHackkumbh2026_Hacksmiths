@@ -123,14 +123,15 @@ function DwlrAnalytics({ an, cmp }) {
             <dt>30-day slope</dt><dd>{an.slope_30d_m_per_day == null ? 'Data unavailable' : `${fmt(an.slope_30d_m_per_day * 100, 2)} cm/day`}</dd>
             <dt>long-term trend</dt><dd>{fmt(an.trend_m_per_year, 3)} m/yr</dd>
             <dt>depth percentile</dt><dd>{fmt(an.depth_percentile, 0)}</dd>
-            <dt>stage (proxy)</dt><dd>{an.stage_pct_proxy == null ? 'Data unavailable' : `${fmt(an.stage_pct_proxy, 0)}% ${an.stage_category_proxy || ''}`}</dd>
+            <dt>stage (proxy)</dt><dd>{an.stage_pct_proxy == null ? 'Data unavailable' : `${fmt(an.stage_pct_proxy, 0)}% ${an.stage_category_proxy || ''}`} <span className="muted">(12-mo daily proxy{an.norms_verified ? '' : '; unverified norms'})</span></dd>
+            <dt>CGWB annual assessment</dt><dd className="muted">{an.cgwb_annual_assessment ? JSON.stringify(an.cgwb_annual_assessment) : 'not loaded (separate from daily proxy)'}</dd>
             <dt>rain lag</dt><dd>{an.rain_lag_days ?? 'Data unavailable'}{an.rain_lag_days != null ? ' d' : ''}</dd>
           </dl>
-          {Object.keys(fc).length > 0 && (
+          {Object.keys(fc).length > 0 ? (
             <table style={{ marginTop: 8 }}><thead><tr><th>horizon</th><th>target</th><th className="num">m bgl</th><th className="num">90% interval</th><th>model</th></tr></thead>
               <tbody>{Object.entries(fc).map(([h, f]) => <tr key={h}><td>{h}</td><td>{String(f.target_date).slice(0, 10)}</td>
                 <td className="num">{fmt(f.yhat_depth_m)}</td><td className="num">{fmt(f.lo)} – {fmt(f.hi)}</td><td>{f.model}</td></tr>)}</tbody></table>
-          )}
+          ) : <div className="empty" style={{ marginTop: 8 }}>No forecast: needs ≥30 QC-valid days and loaded forecast models.</div>}
         </div>
       </div>
 

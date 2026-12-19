@@ -19,12 +19,27 @@ from backend import config, db
 
 ROLES = ("POLICYMAKER", "RESEARCHER", "WATER_MANAGER", "FIELD_OFFICER", "ADMIN")
 PERMISSIONS = {
-    "POLICYMAKER": {"view_map", "view_alert_counts", "view_outcomes", "export_pdf", "view_alerts"},
-    "RESEARCHER": {"view_map", "view_qc", "view_metrics", "view_raw_clean", "export_csv", "view_alerts", "export_pdf"},
-    "WATER_MANAGER": {"view_map", "view_station", "view_forecasts", "view_alerts", "view_tickets", "assign_ticket",
-                      "advance_ticket", "close_ticket", "export_csv", "export_pdf", "view_qc", "view_raw_clean",
-                      "run_pipeline"},
-    "FIELD_OFFICER": {"view_own_tickets", "submit_report"},
+    "POLICYMAKER": {
+        "view_map", "view_alert_counts", "view_outcomes", "export_pdf", "view_alerts",
+        "view_rainwater", "view_rainwater_outcomes",
+    },
+    "RESEARCHER": {
+        "view_map", "view_qc", "view_metrics", "view_raw_clean", "export_csv", "view_alerts", "export_pdf",
+        "view_rainwater", "calculate_rainwater", "view_rainwater_analytics",
+    },
+    "WATER_MANAGER": {
+        "view_map", "view_station", "view_forecasts", "view_alerts", "view_tickets", "assign_ticket",
+        "advance_ticket", "close_ticket", "export_csv", "export_pdf", "view_qc", "view_raw_clean",
+        "run_pipeline",
+        "view_rainwater", "calculate_rainwater", "manage_rainwater_assessments",
+        "manage_rainwater_interventions", "view_rainwater_analytics", "create_rainwater_ticket",
+        "log_intervention_progress", "upload_intervention_media", "log_intervention_observation",
+    },
+    "FIELD_OFFICER": {
+        "view_own_tickets", "submit_report",
+        "view_rainwater", "view_rainwater_tasks", "log_intervention_progress",
+        "upload_intervention_media", "log_intervention_observation",
+    },
 }
 PERMISSIONS["ADMIN"] = set().union(*PERMISSIONS.values()) | {"manage_users"}
 TOKEN_TTL_S = int(os.environ.get("NEERSETU_TOKEN_TTL_S", 12 * 3600))

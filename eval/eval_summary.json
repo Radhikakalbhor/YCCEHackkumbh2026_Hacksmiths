@@ -28,12 +28,12 @@
   },
   "commit": "97c8249",
   "qc_per_fault": {
-    "macro_f1": 0.7952,
+    "macro_f1": 0.7907,
     "per_class": {
       "NORMAL": {
-        "precision": 0.818694394610625,
-        "recall": 0.952545260915868,
-        "f1-score": 0.8805623375600535,
+        "precision": 0.816001744059298,
+        "recall": 0.9566773162939297,
+        "f1-score": 0.8807576916289194,
         "support": 23475.0
       },
       "SENSOR_SPIKE": {
@@ -49,9 +49,9 @@
         "support": 726.0
       },
       "SENSOR_DRIFT": {
-        "precision": 0.5528953229398663,
-        "recall": 0.3739408774242139,
-        "f1-score": 0.4461417499719196,
+        "precision": 0.5231053604436229,
+        "recall": 0.37299943513462624,
+        "f1-score": 0.43548032534622994,
         "support": 5311.0
       },
       "GAP": {
@@ -61,40 +61,40 @@
         "support": 562.0
       },
       "TRUE_DEPLETION": {
-        "precision": 0.8710021321961621,
-        "recall": 0.6518617021276596,
-        "f1-score": 0.7456647398843931,
+        "precision": 0.8893568147013783,
+        "recall": 0.6178191489361702,
+        "f1-score": 0.729127432517263,
         "support": 7520.0
       },
-      "accuracy": 0.808032890575585,
+      "accuracy": 0.8037107316044697,
       "macro avg": {
-        "precision": 0.8737653082911089,
-        "recall": 0.7453051202038915,
-        "f1-score": 0.7952239827062696,
+        "precision": 0.8714106532007166,
+        "recall": 0.7401631301867223,
+        "f1-score": 0.7907234197189439,
         "support": 37944.0
       },
       "weighted avg": {
-        "precision": 0.7996841136341238,
-        "recall": 0.808032890575585,
-        "f1-score": 0.7946995666591463,
+        "precision": 0.7974862101429071,
+        "recall": 0.8037107316044697,
+        "f1-score": 0.7900506777486141,
         "support": 37944.0
       }
     },
     "recall_by_fault_type": {
-      "depletion_exp": 0.6519,
-      "exp_drift": 0.3773,
+      "depletion_exp": 0.6178,
+      "exp_drift": 0.3752,
       "flatline_jitter": 0.8678,
       "gap": 1.0,
       "noise_burst": 0.6257,
-      "step": 0.3652
+      "step": 0.3673
     },
     "recall_detectable": {
-      "NORMAL": 0.9525,
-      "SENSOR_SPIKE": 0.6593,
+      "NORMAL": 0.9567,
+      "SENSOR_SPIKE": 0.6562,
       "SENSOR_FLATLINE": 0.8678,
-      "SENSOR_DRIFT": 0.4337,
+      "SENSOR_DRIFT": 0.4331,
       "GAP": 1.0,
-      "TRUE_DEPLETION": 0.6519
+      "TRUE_DEPLETION": 0.6178
     },
     "confusion": {
       "labels": [
@@ -107,36 +107,36 @@
       ],
       "matrix": [
         [
-          22361,
+          22458,
           0,
           0,
-          561,
+          618,
           0,
-          553
+          399
         ],
         [
-          123,
+          124,
           219,
           0,
-          8,
+          7,
           0,
           0
         ],
         [
-          95,
+          96,
           0,
           630,
           0,
           0,
-          1
+          0
         ],
         [
-          3153,
+          3151,
           0,
           0,
-          1986,
+          1981,
           0,
-          172
+          179
         ],
         [
           0,
@@ -147,14 +147,49 @@
           0
         ],
         [
-          1581,
+          1693,
           0,
           0,
-          1037,
+          1181,
           0,
-          4902
+          4646
         ]
       ]
+    },
+    "fault_to_depletion_audit": {
+      "before_confirmation_and_gates": {
+        "faults_as_true_depletion": 205,
+        "total_faults": 6949,
+        "rate": 0.029501,
+        "by_class": {
+          "SENSOR_SPIKE": 3,
+          "SENSOR_FLATLINE": 0,
+          "SENSOR_DRIFT": 202,
+          "GAP": 0
+        }
+      },
+      "after_confirmation_before_gates": {
+        "faults_as_true_depletion": 188,
+        "total_faults": 6949,
+        "rate": 0.027054,
+        "by_class": {
+          "SENSOR_SPIKE": 3,
+          "SENSOR_FLATLINE": 0,
+          "SENSOR_DRIFT": 185,
+          "GAP": 0
+        }
+      },
+      "after_confirmation_and_gates": {
+        "faults_as_true_depletion": 179,
+        "total_faults": 6949,
+        "rate": 0.025759,
+        "by_class": {
+          "SENSOR_SPIKE": 0,
+          "SENSOR_FLATLINE": 0,
+          "SENSOR_DRIFT": 179,
+          "GAP": 0
+        }
+      }
     },
     "n": 37944
   },

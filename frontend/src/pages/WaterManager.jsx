@@ -37,9 +37,10 @@ export default function WaterManager({ lang }) {
           <span className="muted">{shown.length.toLocaleString()} ticket(s){shown.length > TICKET_PAGE ? `, showing ${TICKET_PAGE}` : ''}</span>
           <span className="sp" />{msg && <span className="muted" role="status">{msg}</span>}</div>
         {!tickets ? <p className="muted">Loading…</p> : shown.length === 0 ? <div className="empty">No tickets. Tickets open automatically for Warning/Critical alerts.</div> :
-          <div className="table-wrap"><table><thead><tr><th>#</th><th>station</th><th>alert</th><th>state</th><th>recommendations</th><th>action</th></tr></thead>
+          <div className="table-wrap"><table><thead><tr><th>#</th><th>station</th><th>location</th><th>alert</th><th>state</th><th>recommendations</th><th>action</th></tr></thead>
             <tbody>{shown.slice(0, TICKET_PAGE).map((t) => (
               <tr key={t.id}><td className="num">{t.id}</td><td className="mono"><a href="#" onClick={(e) => { e.preventDefault(); setSel(t.station_id) }}>{t.station_id}</a></td>
+                <td className="mono muted">{t.location_status === 'available' && t.lat != null && t.lon != null ? `${Number(t.lat).toFixed(4)}, ${Number(t.lon).toFixed(4)}` : 'location unavailable'}</td>
                 <td><span className="chip">{t.alert_type}</span> <span className={`badge ${t.severity}`}>{t.severity}</span></td><td>{t.state}</td>
                 <td style={{ maxWidth: 420 }}><Recommendations ticket={t} /></td>
                 <td>

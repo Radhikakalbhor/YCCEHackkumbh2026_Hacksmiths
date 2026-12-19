@@ -6,6 +6,7 @@ import WaterManager from './pages/WaterManager.jsx'
 import FieldOfficer from './pages/FieldOfficer.jsx'
 import GradientWaves from './components/GradientWaves.jsx'
 const Explorer3D = lazy(() => import('./pages/Explorer3D.jsx'))
+const RainwaterPlanner = lazy(() => import('./pages/RainwaterPlanner.jsx'))
 
 function CommonBackground() {
   return (
@@ -32,7 +33,7 @@ function CommonBackground() {
 }
 
 const PAGES = { POLICYMAKER: Policymaker, RESEARCHER: Researcher, WATER_MANAGER: WaterManager, FIELD_OFFICER: FieldOfficer }
-const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks', EXPLORER: '3D Groundwater Explorer' }
+const TITLES = { POLICYMAKER: 'Policy overview', RESEARCHER: 'Research & QC', WATER_MANAGER: 'Water management', FIELD_OFFICER: 'Field tasks', EXPLORER: '3D Groundwater Explorer', RWH: 'Rainwater Harvesting & Recharge Planner' }
 const explorer = <Suspense fallback={<div className="muted">Loading map…</div>}><Explorer3D /></Suspense>
 
 const Logo = () => (
@@ -71,6 +72,12 @@ const NAV_ICONS = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
       <circle cx="12" cy="10" r="3" />
+    </svg>
+  ),
+  RWH: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+      <path d="M7 20h10" />
     </svg>
   ),
   LANG: (
@@ -128,16 +135,20 @@ export default function App() {
   }
   const roles = me.role === 'ADMIN' ? Object.keys(PAGES) : [me.role]
   const exploring = view === 'EXPLORER'
+  const planningRwh = view === 'RWH'
   const role = view && roles.includes(view) ? view : roles[0]
   const Page = PAGES[role]
+  const rwhPage = <Suspense fallback={<div className="muted">Loading Rainwater Planner…</div>}><RainwaterPlanner me={me} lang={lang} /></Suspense>
   if (role === 'FIELD_OFFICER' && roles.length === 1) {          // mobile-first PWA: no sidebar
     return (
       <>
         <CommonBackground />
         <main className="content"><div className="page-head"><div className="brand"><Logo /> NeerSetu</div>
-          <span className="sp" style={{ flex: 1 }} /><button onClick={() => setView(exploring ? null : 'EXPLORER')}>{exploring ? 'Field tasks' : '3D explorer'}</button>
+          <span className="sp" style={{ flex: 1 }} />
+          <button onClick={() => setView(planningRwh ? null : 'RWH')}>{planningRwh ? 'Field tasks' : 'Rainwater planner'}</button>
+          <button onClick={() => setView(exploring ? null : 'EXPLORER')}>{exploring ? 'Field tasks' : '3D explorer'}</button>
           <button onClick={() => { setToken(''); setMe(null) }}>Sign out</button></div>
-          {exploring ? explorer : <Page me={me} lang={lang} />}</main>
+          {exploring ? explorer : planningRwh ? rwhPage : <Page me={me} lang={lang} />}</main>
       </>
     )
   }
@@ -166,12 +177,21 @@ export default function App() {
             <span className="nav-ico">{NAV_ICONS.EXPLORER}</span>
             <span className="nav-label">{TITLES.EXPLORER}</span>
           </button>
+          <button
+            className="nav-item"
+            title={TITLES.RWH}
+            aria-current={planningRwh ? 'page' : undefined}
+            onClick={() => setView('RWH')}
+          >
+            <span className="nav-ico">{NAV_ICONS.RWH}</span>
+            <span className="nav-label">{TITLES.RWH}</span>
+          </button>
           {roles.map((r) => (
             <button
               key={r}
               className="nav-item"
               title={TITLES[r]}
-              aria-current={!exploring && r === role ? 'page' : undefined}
+              aria-current={!exploring && !planningRwh && r === role ? 'page' : undefined}
               onClick={() => setView(r)}
             >
               <span className="nav-ico">{NAV_ICONS[r]}</span>
@@ -190,6 +210,8 @@ export default function App() {
               onChange={(e) => setLang(e.target.value)}
             >
               <option value="en">English</option><option value="mr">मराठी</option><option value="hi">हिन्दी</option>
+              <option value="gu">ગુજરાતી</option><option value="ta">தமிழ்</option><option value="te">తెలుగు</option>
+              <option value="bn">বাংলা</option><option value="kn">ಕನ್ನಡ</option>
             </select>
           </label>
           <div className="side-user" title={`${me.name} · ${me.role}`}>
@@ -207,8 +229,8 @@ export default function App() {
         </div>
       </aside>
       <main className="content">
-        <div className="page-head"><h1>{TITLES[exploring ? 'EXPLORER' : role]}</h1></div>
-        {exploring ? explorer : <Page me={me} lang={lang} />}
+        <div className="page-head"><h1>{TITLES[exploring ? 'EXPLORER' : planningRwh ? 'RWH' : role]}</h1></div>
+        {exploring ? explorer : planningRwh ? rwhPage : <Page me={me} lang={lang} />}
       </main>
     </div>
     </>

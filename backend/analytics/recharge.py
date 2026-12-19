@@ -22,6 +22,40 @@ def load_norms(path: str | None = None) -> dict:
     return json.loads(Path(path or NORMS_PATH).read_text())
 
 
+def load_cgwb_assessment(data_dir: Path | None = None) -> pd.DataFrame | None:
+    """Load an official annual CGWB block-level assessment CSV from data/ if present; never fabricate norms."""
+    root = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parents[2] / "data"
+    if not root.exists():
+        return None
+    for pat in ("cgwb_block_assessment*.csv", "block_assessment*.csv", "*cgwb*assessment*.csv"):
+        for p in sorted(root.rglob(pat)):
+            if p.is_file():
+                return pd.read_csv(p)
+    return None
+
+
+def match_cgwb_assessment(district: str | None = None, block: str | None = None,
+                          data_dir: Path | None = None) -> dict | None:
+    df = load_cgwb_assessment(data_dir)
+    if df is None or df.empty:
+        return None
+    cols = {c.lower(): c for c in df.columns}
+    sub = df
+    if block and "block" in cols:
+        m = sub[sub[cols["block"]].astype(str).str.strip().str.lower() == block.strip().lower()]
+        if not m.empty:
+            sub = m
+    if district and "district" in cols:
+        m = sub[sub[cols["district"]].astype(str).str.strip().str.lower() == district.strip().lower()]
+        if not m.empty:
+            sub = m
+    if sub is df and (block or district):
+        return None
+    row = sub.iloc[0].to_dict()
+    row["source"] = "cgwb_annual_assessment"
+    return row
+
+
 def _sy(aquifer: str, norms: dict) -> dict:
     return norms["specific_yield"].get(aquifer, norms["specific_yield"]["unknown"])
 
@@ -214,11 +248,11 @@ def classify_risk(stage_pct: float | None, trend_m_per_year: float | None, depth
 
     cat = stage_category(stage_pct) if stage_pct is not None else None
     if cat == "Over-exploited":
-        add(3, f"stage of extraction {stage_pct:.0f}% (Over-exploited)")
+        add(3, f"stage of extraction proxy {stage_pct:.0f}% (Over-exploited)")
     elif cat == "Critical":
-        add(2, f"stage of extraction {stage_pct:.0f}% (Critical)")
+        add(2, f"stage of extraction proxy {stage_pct:.0f}% (Critical)")
     elif cat == "Semi-critical":
-        add(1, f"stage of extraction {stage_pct:.0f}% (Semi-critical)")
+        add(1, f"stage of extraction proxy {stage_pct:.0f}% (Semi-critical)")
     if trend_m_per_year is not None and np.isfinite(trend_m_per_year):
         if trend_m_per_year > 0.5:
             add(2, f"long-term decline {trend_m_per_year:.2f} m/yr")

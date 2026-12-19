@@ -22,7 +22,10 @@ import time
 from backend import db
 
 TIMEOUT_S = 3.0
-LANGS = {"en": "English", "mr": "मराठी", "hi": "हिन्दी"}
+LANGS = {
+    "en": "English", "mr": "मराठी", "hi": "हिन्दी",
+    "gu": "ગુજરાતી", "ta": "தமிழ்", "te": "తెలుగు", "bn": "বাংলা", "kn": "ಕನ್ನಡ",
+}
 CONFIG_URL = "https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline"
 DEFAULT_PIPELINE = "64392f96daac500b55c543cd"
 
@@ -122,23 +125,28 @@ class Translator:
 
     # ------------------------------------------------------------------ templates (no network)
     def render_alert(self, template: str, params: dict, lang: str = "en") -> dict:
-        lang = lang if lang in TEMPLATES else "en"
-        tpl = TEMPLATES[lang].get(template) or TEMPLATES["en"].get(template)
+        tpl_lang = lang if lang in TEMPLATES else "en"
+        tpl = TEMPLATES[tpl_lang].get(template) or TEMPLATES["en"].get(template)
         if tpl is None:
             return {"text": json.dumps(params), "lang": "en", "mode": "raw", "offline_mode": False}
         p = {k: v for k, v in params.items()}
         if "severity" in p:
-            p["severity"] = TEMPLATES[lang].get(f"severity.{p['severity']}", p["severity"])
+            p["severity"] = TEMPLATES[tpl_lang].get(f"severity.{p['severity']}", p["severity"])
         if "stage_category_proxy" in p:
-            p["stage_category_proxy"] = TEMPLATES[lang].get(f"category.{p['stage_category_proxy']}",
-                                                            p["stage_category_proxy"])
+            p["stage_category_proxy"] = TEMPLATES[tpl_lang].get(f"category.{p['stage_category_proxy']}",
+                                                                p["stage_category_proxy"])
         safe = {k: (v if not isinstance(v, float) else f"{v:g}") for k, v in p.items()}
         try:
             text = tpl.format_map(_Default(safe))
         except (KeyError, ValueError):
             text = TEMPLATES["en"][template].format_map(_Default(safe))
-            lang = "en"
-        return {"text": text, "lang": lang, "mode": "template", "offline_mode": False}
+            tpl_lang = "en"
+        if lang not in TEMPLATES and lang != "en":
+            if lang in LANGS:
+                return self.translate(text, lang, src="en")
+            return {"text": text, "lang": "en", "mode": "offline", "offline_mode": True,
+                    "tag": TEMPLATES["en"]["ui.offline_mode"]}
+        return {"text": text, "lang": tpl_lang, "mode": "template", "offline_mode": False}
 
     # ------------------------------------------------------------------ free text
     def translate(self, text: str, lang: str, src: str = "en") -> dict:

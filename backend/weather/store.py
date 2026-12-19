@@ -150,7 +150,12 @@ def is_test_station(sid: str) -> bool:
 
 
 def init(conn) -> None:
-    conn.executescript(WEATHER_DDL)
+    from backend import db
+
+    ddl_sql = WEATHER_DDL if isinstance(conn, db.PgConnection) else WEATHER_DDL.replace(
+        "BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT"
+    )
+    conn.executescript(ddl_sql)
     conn.commit()
 
 
@@ -170,6 +175,18 @@ def copy_insert(conn, table: str, df: pd.DataFrame, cols: list[str], conflict: s
         return 0
     if len(df) > CHUNK:                       # keep each statement well under the server's statement timeout
         return sum(copy_insert(conn, table, df.iloc[i:i + CHUNK], cols, conflict, key) for i in range(0, len(df), CHUNK))
+    from backend import db
+
+    if not isinstance(conn, db.PgConnection):
+        rows = [[_py(v) for v in row] for row in df[cols].itertuples(index=False, name=None)]
+        qs = ", ".join(["%s"] * len(cols))
+        if conflict == "DO NOTHING":
+            sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({qs}) ON CONFLICT DO NOTHING"
+        else:
+            upd = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in key)
+            sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({qs}) ON CONFLICT ({', '.join(key)}) DO UPDATE SET {upd}"
+        cur = conn.executemany(sql, rows)
+        return max(int(cur.rowcount or 0), 0)
     raw = _raw(conn)
     tmp = f"_tmp_{table}"
     with raw.cursor() as cur:
@@ -231,7 +248,17 @@ class SizeCapExceeded(RuntimeError):
 
 
 def weather_bytes(conn) -> int:
+    from backend import db
+
     tot = 0
+    if not isinstance(conn, db.PgConnection):
+        for t in WEATHER_TABLES:
+            try:
+                r = conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()
+                tot += int(r[0] or 0) * ROW_BYTES.get(t, 400)
+            except Exception:
+                pass
+        return tot
     for t in WEATHER_TABLES:
         r = conn.execute("SELECT CASE WHEN to_regclass(%s) IS NULL THEN 0 ELSE pg_total_relation_size(to_regclass(%s)) END",
                          (t, t)).fetchone()
@@ -264,7 +291,10 @@ def source_ids(conn, df: pd.DataFrame) -> dict[tuple, int]:
     for k in keys.itertuples(index=False, name=None):
         if k in m:
             if fetched:
-                conn.execute("UPDATE weather_sources SET fetched_at=GREATEST(fetched_at, %s) WHERE source_id=%s",
+                from backend import db
+
+                fn = "GREATEST" if isinstance(conn, db.PgConnection) else "MAX"
+                conn.execute(f"UPDATE weather_sources SET fetched_at={fn}(fetched_at, %s) WHERE source_id=%s",
                              (str(fetched), m[k]))
             continue
         conn.execute("INSERT INTO weather_sources(source_id, variable, category, source, resolution, fetched_at) "

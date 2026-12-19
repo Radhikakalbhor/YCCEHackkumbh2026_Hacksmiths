@@ -6,7 +6,7 @@
     "region": "India",
     "url": "https://www.cgwb.gov.in/cgwbpnm/download/340",
     "file": "gec2015.pdf",
-    "status": "FAILED: download blocked (TLS). Local gec2015.pdf is a byte-identical copy of nagpur_naquim_2021.pdf (not GEC-2015); the indexer skips it as a duplicate",
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='www.cgwb.gov.in', port=443): Max retries exceeded with url: /cgwbpnm/download/340 (Caused by C",
     "sha256": null,
     "bytes": 0
   },
@@ -17,10 +17,9 @@
     "region": "India",
     "url": "https://cgwb.gov.in/cgwbpnm/public/uploads/documents/16871635141564318654file.pdf",
     "file": "gec2015_guidelines.pdf",
-    "status": "OK",
-    "sha256": "be350d6d73a9a0088fdbe90e728d6408a0f0cc6ea52f0de3f1b0d1e483d2e708",
-    "bytes": 5760326,
-    "fetched_at": "2026-12-18T09:50:29.997062+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /cgwbpnm/public/uploads/documents/1687",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "atal_bhujal_guidelines",
@@ -29,10 +28,10 @@
     "region": "India",
     "url": "https://www.ielrc.org/content/e2011.pdf",
     "file": "atal_bhujal_guidelines.pdf",
-    "status": "OK",
+    "status": "downloaded",
     "sha256": "207a7a0dd7b18e9cfc399cd82ac2d1069193a509b9cba7e0b5f935dc489eef50",
     "bytes": 3144891,
-    "fetched_at": "2026-12-18T09:50:38.088193+00:00"
+    "fetched_at": "2026-12-18T23:55:51.880232+00:00"
   },
   {
     "doc_id": "nagpur_naquim_2021",
@@ -41,10 +40,9 @@
     "region": "Nagpur",
     "url": "https://cgwb.gov.in/sites/default/files/2022-11/6_nagpur_district.pdf",
     "file": "nagpur_naquim_2021.pdf",
-    "status": "OK",
-    "sha256": "974b353b27950b5b70d266b11df166fb13b54c413ff76b40fcd621e0f99ebd4e",
-    "bytes": 9747845,
-    "fetched_at": "2026-12-18T09:50:45.636555+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /sites/default/files/2022-11/6_nagpur_",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "nagpur_brochure",
@@ -53,7 +51,7 @@
     "region": "Nagpur",
     "url": "https://www.cgwb.gov.in/sites/default/files/2022-10/nagpur.pdf",
     "file": "nagpur_brochure.pdf",
-    "status": "FAILED: curl: curl exit 35; curl -k: curl exit 35; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify)",
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='www.cgwb.gov.in', port=443): Max retries exceeded with url: /sites/default/files/2022-10/nagpu",
     "sha256": null,
     "bytes": 0
   },
@@ -64,10 +62,9 @@
     "region": "Nagpur",
     "url": "https://cgwb.gov.in/cgwbpnm/public/uploads/documents/16868152001739112106file.pdf",
     "file": "chandrabhaga_pilot.pdf",
-    "status": "OK",
-    "sha256": "0ef504944ae22506ab7214e9cc040e2e67459f332bedcadb68fda944fe82bb05",
-    "bytes": 10765336,
-    "fetched_at": "2026-12-18T09:50:49.525237+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /cgwbpnm/public/uploads/documents/1686",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "katol_narkhed",
@@ -76,10 +73,9 @@
     "region": "Nagpur",
     "url": "https://cgwb.gov.in/sites/default/files/2022-11/katol_and_narkhed_taluka_nagpur_district_compressed_1.pdf",
     "file": "katol_narkhed.pdf",
-    "status": "OK",
-    "sha256": "e01e3a317a1364e90c06667147ee0d8c8c98736e208f2cedd1135e5f33e51fa1",
-    "bytes": 4753457,
-    "fetched_at": "2026-12-18T09:50:51.379203+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /sites/default/files/2022-11/katol_and",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "saoner_amp_2024",
@@ -88,7 +84,7 @@
     "region": "Nagpur",
     "url": "https://www.cgwb.gov.in/cgwbpnm/download/1666",
     "file": "saoner_amp_2024.pdf",
-    "status": "FAILED: curl: curl exit 35; curl -k: curl exit 35; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify)",
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='www.cgwb.gov.in', port=443): Max retries exceeded with url: /cgwbpnm/download/1666 (Caused by ",
     "sha256": null,
     "bytes": 0
   },
@@ -99,10 +95,9 @@
     "region": "Vidarbha",
     "url": "https://cgwb.gov.in/sites/default/files/2022-11/bhandara_f.pdf",
     "file": "bhandara_naquim.pdf",
-    "status": "OK",
-    "sha256": "c70a65c5ed5483af6f47b45108a3b177e03a95e03ec56efdd9de9fcc89da1cd7",
-    "bytes": 8883297,
-    "fetched_at": "2026-12-18T09:50:54.040533+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /sites/default/files/2022-11/bhandara_",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "gondia_naquim",
@@ -111,10 +106,9 @@
     "region": "Vidarbha",
     "url": "https://cgwb.gov.in/sites/default/files/2022-11/gondia_f.pdf",
     "file": "gondia_naquim.pdf",
-    "status": "OK",
-    "sha256": "0cfba2330882dc944d9019b35f0211b1c40054adb7808f9cdf385c603d3c8938",
-    "bytes": 9190371,
-    "fetched_at": "2026-12-18T09:50:57.225187+00:00"
+    "status": "FAILED: ConnectTimeout: HTTPSConnectionPool(host='cgwb.gov.in', port=443): Max retries exceeded with url: /sites/default/files/2022-11/gondia_f.",
+    "sha256": null,
+    "bytes": 0
   },
   {
     "doc_id": "mh_gw_act_2009",
@@ -123,10 +117,10 @@
     "region": "Maharashtra",
     "url": "https://cdnbbsr.s3waas.gov.in/s36a4cbdaedcbda0fa8ddc7ea32073c475/uploads/2025/09/202509232084280831.pdf",
     "file": "mh_gw_act_2009.pdf",
-    "status": "OK",
+    "status": "downloaded",
     "sha256": "284a4ba4d458a8e04bce8e7df365817d003ad93922d20413eff7ffa966274e4c",
     "bytes": 345653,
-    "fetched_at": "2026-12-18T09:50:58.316094+00:00"
+    "fetched_at": "2026-12-18T23:58:20.746952+00:00"
   },
   {
     "doc_id": "mh_gw_act_note",
@@ -135,7 +129,7 @@
     "region": "Maharashtra",
     "url": "https://oldiwp.indiawaterportal.org/sites/default/files/iwp2/the_maharashtra_groundwater_development_and_management_act_2009_english_note.pdf",
     "file": "mh_gw_act_note.pdf",
-    "status": "FAILED: curl: curl exit 60; curl -k: curl exit 0; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify)",
+    "status": "FAILED: SSLError: HTTPSConnectionPool(host='oldiwp.indiawaterportal.org', port=443): Max retries exceeded with url: /sites/default/files/i",
     "sha256": null,
     "bytes": 0
   },
@@ -146,10 +140,10 @@
     "region": "India",
     "url": "https://ksndmc.org/Content/Documents/General/Revised Drought Management Manual-Dec 2016.pdf",
     "file": "drought_manual_2016.pdf",
-    "status": "OK",
+    "status": "downloaded",
     "sha256": "172ae7a7432b69d95f5b1904d07dc124178d6d90721d5797ffdbd82631e96b4c",
     "bytes": 17213706,
-    "fetched_at": "2026-12-18T09:52:29.058946+00:00"
+    "fetched_at": "2026-12-18T23:59:52.686013+00:00"
   },
   {
     "doc_id": "mh_wl_bulletin_aug2025",
@@ -158,7 +152,7 @@
     "region": "Maharashtra",
     "url": "https://gwdata.cgwb.gov.in/download/Bulletin/Maharashtra_WL Bulletin August 2025.pdf",
     "file": "mh_wl_bulletin_aug2025.pdf",
-    "status": "FAILED: curl: curl exit 35; curl -k: curl exit 0; wayback: not a valid PDF (curl exit 35 = TLS handshake failure; 60 = cert verify)",
+    "status": "FAILED: SSLError: HTTPSConnectionPool(host='gwdata.cgwb.gov.in', port=443): Max retries exceeded with url: /download/Bulletin/Maharashtra_",
     "sha256": null,
     "bytes": 0
   }

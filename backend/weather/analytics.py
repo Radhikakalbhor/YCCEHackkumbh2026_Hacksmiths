@@ -76,10 +76,11 @@ def load(conn) -> dict:
     wd = store.local_daily(cells_used, start="2022-01-01")[["cell_id", "date", "variable", "value", "quality"]]
     wdup = int(wd.duplicated(["cell_id", "date", "variable"]).sum())
     wd = wd.drop_duplicates(["cell_id", "date", "variable"])
-    sa = store.from_compact(store.read(conn, "SELECT * FROM weather_season_agg WHERE cell_id = ANY(%s)", (cells_used,)),
+    ph = ",".join(["%s"] * len(cells_used))
+    sa = store.from_compact(store.read(conn, f"SELECT * FROM weather_season_agg WHERE cell_id IN ({ph})", tuple(cells_used)),
                             store.sources_table(conn)) if cells_used else pd.DataFrame()
-    nm = store.read(conn, "SELECT cell_id, season, variable, stat, value, n_years, low_confidence FROM climatology_normals "
-                          "WHERE cell_id = ANY(%s)", (cells_used,)) if cells_used else pd.DataFrame()
+    nm = store.read(conn, f"SELECT cell_id, season, variable, stat, value, n_years, low_confidence FROM climatology_normals "
+                          f"WHERE cell_id IN ({ph})", tuple(cells_used)) if cells_used else pd.DataFrame()
     n_atal = int(((m.dataset == "atal_seasonal")).sum())
     n_atal_loc = int(((m.dataset == "atal_seasonal") & m.cell_id.notna()).sum())
     return {"map": m.set_index("station_id"), "daily": daily, "weather": wd, "season_agg": sa, "normals": nm,

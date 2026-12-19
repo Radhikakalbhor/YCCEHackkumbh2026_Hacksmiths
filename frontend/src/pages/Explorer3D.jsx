@@ -3,7 +3,8 @@ import maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { api, fmt, riskClass, RISK_COLORS, RISK_ORDER, SEASON_LABEL } from '../api.js'
 import StationDetail from '../components/StationDetail.jsx'
-import { boundsOf, latestReading, RISK_RANK, splitWells, toGeoJSON } from '../explorer/wells.js'
+import { boundsOf, DATA_SOURCES, latestReading, RISK_RANK, sourceOf, splitWells, toGeoJSON } from '../explorer/wells.js'
+import demoWells from '../explorer/demo/nagpur_demo_wells.json'
 
 // Key-free sources; every URL is overridable via VITE_* env vars.
 const ENV = import.meta.env
@@ -74,6 +75,16 @@ function addWellLayers(map, useCluster) {
       'circle-stroke-color': ['case', ['==', ['get', 'qc'], 1], QC_OUTLINE, '#ffffff'],
     },
   })
+  map.addLayer({
+    id: 'wells-sim-ring', type: 'circle', source: 'wells',
+    filter: useCluster ? ['all', ['!', ['has', 'point_count']], ['==', ['get', 'sim'], 1]] : ['==', ['get', 'sim'], 1],
+    paint: {
+      'circle-color': 'rgba(0,0,0,0)',
+      'circle-radius': 12,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': '#0f172a',
+    },
+  })
 }
 
 function enableTerrain(map) {
@@ -97,11 +108,12 @@ function syncWellMarkers(map, wells, markersRef, onSelect) {
   markersRef.current = []
   if (!map || wells.length > CLUSTER_THRESHOLD) return
   for (const w of wells) {
+    const isSim = sourceOf(w) === 'SIMULATED'
     const tag = document.createElement('button')
     tag.type = 'button'
-    tag.className = `badge explorer-tag ${riskClass(w.risk)}`
-    tag.textContent = w.risk
-    tag.title = `${w.station_id} · ${w.risk} · ${w.open_alerts ?? 0} open alert(s)`
+    tag.className = `badge explorer-tag ${riskClass(w.risk)}${isSim ? ' sim-badge' : ''}`
+    tag.textContent = isSim ? `SIM · ${w.risk}` : w.risk
+    tag.title = `${w.station_id} · ${sourceOf(w)} · ${w.risk} · ${w.open_alerts ?? 0} open alert(s)`
     tag.addEventListener('click', (e) => { e.stopPropagation(); onSelect(w.station_id) })
     const mk = new maplibregl.Marker({ element: tag, anchor: 'bottom' }).setLngLat([w.lon, w.lat]).addTo(map)
     markersRef.current.push(mk)
@@ -110,16 +122,34 @@ function syncWellMarkers(map, wells, markersRef, onSelect) {
 
 export default function Explorer3D() {
   const el = useRef(null), mapRef = useRef(null), markersRef = useRef([]), popupRef = useRef(null)
-  const [stations, setStations] = useState(null), [err, setErr] = useState('')
+  const [actualStations, setActualStations] = useState(null), [err, setErr] = useState('')
   const [ready, setReady] = useState(false), [notice, setNotice] = useState('')
   const [riskOn, setRiskOn] = useState(() => new Set(RISK_ORDER))
+  const [sourceFilter, setSourceFilter] = useState('ALL')
+  const [judgeBusy, setJudgeBusy] = useState(false)
   const [sel, setSel] = useState(null), [detail, setDetail] = useState(null)
 
-  useEffect(() => { api('/map').then(setStations).catch((e) => setErr(String(e))) }, [])
-  const all = useMemo(() => splitWells(stations || []), [stations])
-  const view = useMemo(() => splitWells(stations || [], riskOn), [stations, riskOn])
+  const reloadActual = () => api('/map').then((rows) => setActualStations(rows.map((r) => ({ ...r, source: 'ACTUAL' })))).catch((e) => setErr(String(e)))
+  useEffect(() => { reloadActual() }, [])
+
+  // Keep ACTUAL (DB/Vidarbha) and SIMULATED (demo Nagpur) wells strictly separated by source tag.
+  const stations = useMemo(() => {
+    if (actualStations === null) return null
+    return [...actualStations, ...demoWells]
+  }, [actualStations])
+  const all = useMemo(() => splitWells(stations || [], null, sourceFilter), [stations, sourceFilter])
+  const view = useMemo(() => splitWells(stations || [], riskOn, sourceFilter), [stations, riskOn, sourceFilter])
   const byId = useMemo(() => Object.fromEntries((stations || []).map((s) => [s.station_id, s])), [stations])
   const useCluster = all.plotted.length > CLUSTER_THRESHOLD
+  const showSimBanner = sourceFilter !== 'ACTUAL' && (stations || []).some((s) => sourceOf(s) === 'SIMULATED')
+
+  const runJudgeScenario = async () => {
+    setJudgeBusy(true); setErr('')
+    try {
+      await api('/demo/judge_scenario', { method: 'POST' })
+      await reloadActual()
+    } catch (e) { setErr(String(e)) } finally { setJudgeBusy(false) }
+  }
 
   // Map lifecycle: created once stations are known (initial view depends on them), removed on unmount.
   useEffect(() => {
@@ -170,7 +200,7 @@ export default function Explorer3D() {
         map.on('mousemove', 'wells-pt', (e) => {
           const p = e.features[0].properties
           popupRef.current.setLngLat(e.features[0].geometry.coordinates)
-            .setHTML(`<strong>${p.id}</strong> · ${p.risk} · ${p.alerts ?? 0} open alert(s)`).addTo(map)
+            .setHTML(`<strong>${p.id}</strong> · <span class="chip">${p.source}</span> · ${p.risk} · ${p.alerts ?? 0} open alert(s)`).addTo(map)
         })
         map.on('mouseleave', 'wells-pt', () => popupRef.current.remove())
         for (const l of (useCluster ? ['clusters', 'wells-pt'] : ['wells-pt'])) {
@@ -206,13 +236,28 @@ export default function Explorer3D() {
   return (
     <div className="explorer">
       <div className="row explorer-bar">
+        <span className="row" role="group" aria-label="Data source filter">
+          {DATA_SOURCES.map((src) => (
+            <button key={src} type="button" className={sourceFilter === src ? 'primary' : ''} onClick={() => setSourceFilter(src)}>
+              {src === 'ALL' ? 'All' : src === 'ACTUAL' ? 'Actual' : 'Simulated'}
+            </button>
+          ))}
+        </span>
         {RISK_ORDER.map((k) => (
           <label key={k} className={`badge ${riskClass(k)}`} style={{ opacity: riskOn.has(k) ? 1 : 0.4, cursor: 'pointer' }}>
             <input type="checkbox" checked={riskOn.has(k)} onChange={() => toggle(k)} style={{ marginRight: 4 }} />{k} ({counts[k] || 0})
           </label>))}
+        <span className="chip"><span className="qc-dot" /> QC-flagged outline</span>
+        <span className="chip sim-badge">SIM · dashed = simulated</span>
+        <button type="button" onClick={runJudgeScenario} disabled={judgeBusy}>{judgeBusy ? 'Running judge scenario…' : 'Load judge scenario'}</button>
         <span className="sp" style={{ flex: 1 }} />
         {stations && <span className="muted">{view.plotted.length.toLocaleString()} of {all.plotted.length.toLocaleString()} wells with coordinates shown · {all.missing.length.toLocaleString()} without coordinates</span>}
       </div>
+      {showSimBanner && (
+        <div className="notice" role="status">
+          <b>Demo data (SIMULATED):</b> Nagpur demo wells (dashed outline + <code>SIM</code> badge) use synthetic coordinates and synth/fault series. Real Vidarbha wells remain labeled <code>ACTUAL</code> and are never blended.
+        </div>
+      )}
       {err && <p className="err">{err}</p>}
       <div className="explorer-stage">
         <div ref={el} className="explorer-map" role="region" aria-label="3D groundwater map" />
@@ -245,44 +290,56 @@ export default function Explorer3D() {
 const NA = <span className="muted">Data unavailable</span>
 
 function WellPanel({ st, onClose, onDetail }) {
+  const isSim = sourceOf(st) === 'SIMULATED'
   const [series, setSeries] = useState(null), [an, setAn] = useState(null), [err, setErr] = useState('')
   useEffect(() => {
     setSeries(null); setAn(null); setErr('')
+    if (isSim) return
     const id = encodeURIComponent(st.station_id)
     Promise.all([api(`/stations/${id}/series`), api(`/stations/${id}/analytics`)])
       .then(([s, a]) => { setSeries(s); setAn(a) }).catch((e) => setErr(String(e)))
-  }, [st.station_id])
-  const last = latestReading(series)
+  }, [st.station_id, isSim])
+  const last = isSim ? null : latestReading(series)
   const a = an?.analytics, meta = an?.station?.meta || {}
-  const seasonal = (series?.resolution || st.resolution) === 'seasonal'
-  const risk = a?.risk?.level || a?.risk || st.risk
-  const period = last ? (last.period.ts ? String(last.period.ts).replace('T', ' ').slice(0, 16) : `${SEASON_LABEL[last.period.season] || last.period.season} ${last.period.year}`) : null
+  const seasonal = !isSim && (series?.resolution || st.resolution) === 'seasonal'
+  const risk = isSim ? st.risk : (a?.risk?.level || a?.risk || st.risk)
+  const period = isSim
+    ? (st.last_observation ? String(st.last_observation).replace('T', ' ').slice(0, 16) : null)
+    : (last ? (last.period.ts ? String(last.period.ts).replace('T', ' ').slice(0, 16) : `${SEASON_LABEL[last.period.season] || last.period.season} ${last.period.year}`) : null)
+  const latestDepth = isSim ? st.latest_depth_m : last?.depth
+  const latestQc = isSim ? st.qc_status : last?.label
   return (
     <aside className="explorer-panel card" aria-label="Well information">
       <div className="card-head">
         <h2 className="mono" style={{ fontSize: 14, wordBreak: 'break-all' }}>{st.station_id}</h2>
+        <span className={`chip ${isSim ? 'sim-badge' : ''}`}>{sourceOf(st)}</span>
         <span className="sp" /><button onClick={onClose} aria-label="Close panel">×</button>
       </div>
       {err && <p className="err">{err}</p>}
-      {!series && !err && <p className="muted">Loading…</p>}
+      {!isSim && !series && !err && <p className="muted">Loading…</p>}
       <dl className="kv">
+        <dt>source</dt><dd><span className={`chip ${isSim ? 'sim-badge' : ''}`}>{sourceOf(st)}</span></dd>
+        <dt>location</dt><dd>{Number(st.lat).toFixed(4)}, {Number(st.lon).toFixed(4)} {isSim && <span className="muted">(simulated location)</span>}</dd>
         <dt>name</dt><dd>{st.name || NA}</dd>
         <dt>block</dt><dd>{meta.block || NA}</dd>
         <dt>district</dt><dd>{st.district || NA}</dd>
         <dt>resolution</dt><dd><span className="chip">{seasonal ? 'seasonal' : 'live'}</span></dd>
-        <dt>latest reading</dt><dd>{last ? <>{fmt(last.depth)} m {last.depth < 0 ? '(telemetry)' : 'bgl'} <span className="muted">· {period}</span></> : NA}</dd>
+        <dt>latest reading</dt><dd>{latestDepth != null ? <>{fmt(latestDepth)} m {latestDepth < 0 ? '(telemetry)' : 'bgl'} {period && <span className="muted">· {period}</span>}</> : NA}</dd>
         <dt>risk class</dt><dd>{risk ? <span className={`badge ${riskClass(risk)}`}>{risk}</span> : NA}</dd>
-        <dt>QC (latest)</dt><dd>{last?.label ? <>{last.label}{last.reason ? <span className="muted"> · {last.reason}</span> : null}</> : NA}</dd>
+        <dt>QC (latest)</dt><dd>{latestQc ? <>{latestQc}{last?.reason ? <span className="muted"> · {last.reason}</span> : null}</> : NA}</dd>
         <dt>QC flags</dt><dd>{st.qc_flags ?? 0}</dd>
         {seasonal ? <>
           <dt>slope (pre)</dt><dd>{a?.slopes?.pre?.slope_m_per_yr != null ? `${fmt(a.slopes.pre.slope_m_per_yr, 3)} m/yr` : NA}</dd>
           <dt>slope (post)</dt><dd>{a?.slopes?.post?.slope_m_per_yr != null ? `${fmt(a.slopes.post.slope_m_per_yr, 3)} m/yr` : NA}</dd>
         </> : <>
-          <dt>30-day slope</dt><dd>{a?.slope_30d_m_per_day != null ? `${fmt(a.slope_30d_m_per_day * 100, 2)} cm/day` : NA}</dd>
-          <dt>annual trend</dt><dd>{a?.trend_m_per_year != null ? `${fmt(a.trend_m_per_year, 3)} m/yr` : NA}</dd>
+          <dt>30-day slope</dt><dd>{(isSim ? st.slope_30d_m_per_day : a?.slope_30d_m_per_day) != null ? `${fmt((isSim ? st.slope_30d_m_per_day : a.slope_30d_m_per_day) * 100, 2)} cm/day` : NA}</dd>
+          <dt>annual trend</dt><dd>{(isSim ? st.trend_m_per_year : a?.trend_m_per_year) != null ? `${fmt(isSim ? st.trend_m_per_year : a.trend_m_per_year, 3)} m/yr` : NA}</dd>
         </>}
       </dl>
-      <div className="row" style={{ marginTop: 8 }}><button className="primary" onClick={onDetail}>Open station detail</button></div>
+      {isSim && st.risk_reasons && (
+        <ul className="reasons" style={{ marginTop: 8 }}>{st.risk_reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
+      )}
+      {!isSim && <div className="row" style={{ marginTop: 8 }}><button className="primary" onClick={onDetail}>Open station detail</button></div>}
     </aside>
   )
 }

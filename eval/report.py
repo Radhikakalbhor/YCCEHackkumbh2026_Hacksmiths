@@ -44,6 +44,31 @@ def write_report(s: dict) -> str:
     a("")
     a("Recall by injected fault type: " + ", ".join(f"{k} {v}" for k, v in q["recall_by_fault_type"].items()))
     a("")
+    if "confusion" in q:
+        a("### Held-out confusion matrix (rows = true, cols = predicted) — synthetic")
+        a("")
+        labs = q["confusion"]["labels"]
+        a("| true \\\\ pred | " + " | ".join(labs) + " |")
+        a("|---" * (len(labs) + 1) + "|")
+        for lab, row in zip(labs, q["confusion"]["matrix"]):
+            a(f"| {lab} | " + " | ".join(str(x) for x in row) + " |")
+        a("")
+    if "fault_to_depletion_audit" in q:
+        fa = q["fault_to_depletion_audit"]
+        a("### Fault-to-depletion confusion audit (SPIKE / FLATLINE / DRIFT / GAP predicted as TRUE_DEPLETION)")
+        a("")
+        a("| stage | faults as TRUE_DEPLETION | total faults | rate | SPIKE | FLATLINE | DRIFT | GAP |")
+        a("|---|---:|---:|---:|---:|---:|---:|---:|")
+        for label, key in (
+            ("Before confirmation & gates (provisional model)", "before_confirmation_and_gates"),
+            ("After confirmation window, before gates", "after_confirmation_before_gates"),
+            ("After confirmation window + corroboration & physical gates", "after_confirmation_and_gates"),
+        ):
+            st = fa[key]
+            bc = st["by_class"]
+            a(f"| {label} | {st['faults_as_true_depletion']} | {st['total_faults']} | {st['rate'] * 100:.2f}% | "
+              f"{bc['SENSOR_SPIKE']} | {bc['SENSOR_FLATLINE']} | {bc['SENSOR_DRIFT']} | {bc['GAP']} |")
+        a("")
     ab = s["qc_ablation"]
     a("### QC ablation: raw pipeline vs QC-validated pipeline (same alert engine) — synthetic")
     a("")

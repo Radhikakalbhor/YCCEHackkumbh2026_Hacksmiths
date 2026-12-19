@@ -8,20 +8,39 @@ All numbers below are **synthetic** (simulated aquifers + injected faults). They
 
 ## 1. QC discriminator (held-out fault types and magnitudes) — synthetic
 
-Macro-F1 **0.7952** on 37944 confirmed decisions. Training used spike, flatline, linear drift, gap and linear depletion; evaluation uses *unseen* noise bursts, exponential drift, step offsets, jittered flatlines and accelerating depletion.
+Macro-F1 **0.7907** on 37944 confirmed decisions. Training used spike, flatline, linear drift, gap and linear depletion; evaluation uses *unseen* noise bursts, exponential drift, step offsets, jittered flatlines and accelerating depletion.
 
 | class | precision | recall | recall (detectable only¹) | support |
 |---|---|---|---|---|
-| NORMAL | 0.819 | 0.953 | 0.953 | 23475 |
-| SENSOR_SPIKE | 1.000 | 0.626 | 0.659 | 350 |
+| NORMAL | 0.816 | 0.957 | 0.957 | 23475 |
+| SENSOR_SPIKE | 1.000 | 0.626 | 0.656 | 350 |
 | SENSOR_FLATLINE | 1.000 | 0.868 | 0.868 | 726 |
-| SENSOR_DRIFT | 0.553 | 0.374 | 0.434 | 5311 |
+| SENSOR_DRIFT | 0.523 | 0.373 | 0.433 | 5311 |
 | GAP | 1.000 | 1.000 | 1.000 | 562 |
-| TRUE_DEPLETION | 0.871 | 0.652 | 0.652 | 7520 |
+| TRUE_DEPLETION | 0.889 | 0.618 | 0.618 | 7520 |
 
 ¹ sensor-fault readings whose injected offset is ≥ 0.1 m; below that a fault is indistinguishable from noise.
 
-Recall by injected fault type: depletion_exp 0.6519, exp_drift 0.3773, flatline_jitter 0.8678, gap 1.0, noise_burst 0.6257, step 0.3652
+Recall by injected fault type: depletion_exp 0.6178, exp_drift 0.3752, flatline_jitter 0.8678, gap 1.0, noise_burst 0.6257, step 0.3673
+
+### Held-out confusion matrix (rows = true, cols = predicted) — synthetic
+
+| true \\ pred | NORMAL | SENSOR_SPIKE | SENSOR_FLATLINE | SENSOR_DRIFT | GAP | TRUE_DEPLETION |
+|---|---|---|---|---|---|---|
+| NORMAL | 22458 | 0 | 0 | 618 | 0 | 399 |
+| SENSOR_SPIKE | 124 | 219 | 0 | 7 | 0 | 0 |
+| SENSOR_FLATLINE | 96 | 0 | 630 | 0 | 0 | 0 |
+| SENSOR_DRIFT | 3151 | 0 | 0 | 1981 | 0 | 179 |
+| GAP | 0 | 0 | 0 | 0 | 562 | 0 |
+| TRUE_DEPLETION | 1693 | 0 | 0 | 1181 | 0 | 4646 |
+
+### Fault-to-depletion confusion audit (SPIKE / FLATLINE / DRIFT / GAP predicted as TRUE_DEPLETION)
+
+| stage | faults as TRUE_DEPLETION | total faults | rate | SPIKE | FLATLINE | DRIFT | GAP |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Before confirmation & gates (provisional model) | 205 | 6949 | 2.95% | 3 | 0 | 202 | 0 |
+| After confirmation window, before gates | 188 | 6949 | 2.71% | 3 | 0 | 185 | 0 |
+| After confirmation window + corroboration & physical gates | 179 | 6949 | 2.58% | 0 | 0 | 179 | 0 |
 
 ### QC ablation: raw pipeline vs QC-validated pipeline (same alert engine) — synthetic
 

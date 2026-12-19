@@ -70,3 +70,34 @@ def test_verifier_drops_all_lines_refuses_below_extractive_threshold(monkeypatch
     b = rag.answer(state)
     assert b.status == "extractive" and all(r["citations"] for r in b.recommendations)
     assert engine.RERANK_N <= 12
+
+
+def test_add_policy_pdf_manual_registration_and_dedupe(tmp_path):
+    import fitz
+    from scripts.add_policy_pdf import register_manual_pdfs
+
+    docs_dir = tmp_path / "policy_docs"
+    manual_dir = docs_dir / "manual"
+    manual_dir.mkdir(parents=True)
+
+    # Create a real single-page PDF in manual/
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Artificial recharge and check dams for Deccan basalt aquifers.")
+    pdf1 = manual_dir / "gec2015.pdf"
+    doc.save(str(pdf1))
+    doc.close()
+
+    # Duplicate content under another filename -> must be SHA-256 deduplicated
+    pdf_dup = manual_dir / "duplicate_copy.pdf"
+    pdf_dup.write_bytes(pdf1.read_bytes())
+
+    # Invalid file -> skipped
+    bad = manual_dir / "not_a_pdf.pdf"
+    bad.write_text("not a pdf", encoding="utf-8")
+
+    res = register_manual_pdfs(manual_dir=manual_dir, docs_dir=docs_dir, rebuild_index=False)
+    assert len(res["added"]) == 1 and res["added"][0]["doc_id"] == "gec2015"
+    assert (docs_dir / "gec2015.pdf").exists()
+    assert len(res["skipped"]) == 2
+    assert (docs_dir / "manifest.json").exists() and (docs_dir / "SOURCES.md").exists()

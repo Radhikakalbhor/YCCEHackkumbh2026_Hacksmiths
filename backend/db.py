@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -398,6 +399,144 @@ class PgConnection:
                 pass
 
 
+_PCT_RE = re.compile(r"('(?:''|[^'])*'|%s)")
+
+
+def _adapt_sqlite_sql(sql: str) -> str:
+    """Translate psycopg '%s' placeholders to sqlite3 '?' outside single-quoted literals."""
+    if "%s" not in sql:
+        return sql
+    return _PCT_RE.sub(lambda m: "?" if m.group(0) == "%s" else m.group(0), sql)
+
+
+class SqliteCursor:
+    def __init__(self, cur: sqlite3.Cursor):
+        self._cur = cur
+
+    @property
+    def description(self):
+        return self._cur.description
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    @property
+    def lastrowid(self) -> int | None:
+        return self._cur.lastrowid
+
+    def _wrap(self, row: tuple | None) -> PgRow | None:
+        if row is None:
+            return None
+        cols = tuple(d[0] for d in self._cur.description) if self._cur.description else ()
+        return PgRow(cols, tuple(row))
+
+    def execute(self, sql: str, params: Any = ()) -> "SqliteCursor":
+        q = _adapt_sqlite_sql(sql)
+        p = tuple(params) if isinstance(params, list) else params
+        self._cur.execute(q, p if p else ())
+        return self
+
+    def executemany(self, sql: str, seq: Iterable[Any]) -> "SqliteCursor":
+        items = list(seq)
+        if not items:
+            return self
+        self._cur.executemany(_adapt_sqlite_sql(sql), items)
+        return self
+
+    def fetchone(self) -> PgRow | None:
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self) -> list[PgRow]:
+        rows = self._cur.fetchall()
+        if not rows or not self._cur.description:
+            return []
+        cols = tuple(d[0] for d in self._cur.description)
+        return [PgRow(cols, tuple(r)) for r in rows]
+
+    def fetchmany(self, size: int | None = None) -> list[PgRow]:
+        rows = self._cur.fetchmany(size) if size is not None else self._cur.fetchmany()
+        if not rows or not self._cur.description:
+            return []
+        cols = tuple(d[0] for d in self._cur.description)
+        return [PgRow(cols, tuple(r)) for r in rows]
+
+    def close(self) -> None:
+        self._cur.close()
+
+    def __iter__(self):
+        while True:
+            r = self.fetchone()
+            if r is None:
+                break
+            yield r
+
+
+class SqliteConnection:
+    """sqlite3 connection wrapper with PgConnection-compatible API when DATABASE_URL is not configured."""
+
+    def __init__(self, path: str | Path):
+        self._raw_path = str(path)
+        self._path = Path(path)
+        if self._raw_path != ":memory:":
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = self._open()
+
+    def _open(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self._raw_path, timeout=30.0, check_same_thread=False)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA busy_timeout=30000")
+        c.execute("PRAGMA foreign_keys=ON")
+        c.create_function(
+            "to_regclass",
+            1,
+            lambda name: name if c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?", (name,)
+            ).fetchone() else None,
+        )
+        return c
+
+    def reconnect(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        self._conn = self._open()
+
+    def cursor(self) -> SqliteCursor:
+        return SqliteCursor(self._conn.cursor())
+
+    def execute(self, sql: str, params: Any = ()) -> SqliteCursor:
+        return self.cursor().execute(sql, params)
+
+    def executemany(self, sql: str, seq: Iterable[Any]) -> SqliteCursor:
+        return self.cursor().executemany(sql, seq)
+
+    def executescript(self, sql: str) -> None:
+        self._conn.executescript(sql)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "SqliteConnection":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is not None:
+                self.rollback()
+            else:
+                self.commit()
+        finally:
+            self.close()
+
+
 def _pg_dsn(url: str | None = None) -> str:
     dsn = (url or config.DATABASE_URL).strip()
     if not dsn:
@@ -428,18 +567,34 @@ def _open_pg_conn(dsn: str | None = None) -> psycopg.Connection:
     return conn
 
 
-def connect(dsn: str | Path | None = None) -> PgConnection:
+def connect(dsn: str | Path | None = None) -> PgConnection | SqliteConnection:
     url = str(dsn) if isinstance(dsn, Path) else dsn
-    if url and not (url.startswith("postgres://") or url.startswith("postgresql://")):
-        url = None
-    return PgConnection(_open_pg_conn(url), url)
+    if url and (url.startswith("postgres://") or url.startswith("postgresql://")):
+        return PgConnection(_open_pg_conn(url), url)
+    if config.DATABASE_URL.strip():
+        return PgConnection(_open_pg_conn(None), None)
+    return SqliteConnection(url if url else config.DB_PATH)
 
 
-def init_db(conn: PgConnection) -> None:
+def init_db(conn: PgConnection | SqliteConnection) -> None:
+    from backend.rainwater.models import rainwater_ddl
     from backend.weather.store import WEATHER_DDL
 
-    conn.executescript(ddl("postgres"))
-    conn.executescript(WEATHER_DDL)          # additive weather tables (also alembic 0003)
+    if isinstance(conn, PgConnection):
+        conn.executescript(ddl("postgres"))
+        conn.executescript(WEATHER_DDL)          # additive weather tables (also alembic 0003)
+        conn.executescript(rainwater_ddl("postgres"))
+        conn.execute("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'alert'")
+        conn.execute("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS rainwater_intervention_id INTEGER")
+    else:
+        conn.executescript(ddl("sqlite"))
+        conn.executescript(WEATHER_DDL.replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT"))
+        conn.executescript(rainwater_ddl("sqlite"))
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+        if "source_type" not in cols:
+            conn.execute("ALTER TABLE tickets ADD COLUMN source_type TEXT NOT NULL DEFAULT 'alert'")
+        if "rainwater_intervention_id" not in cols:
+            conn.execute("ALTER TABLE tickets ADD COLUMN rainwater_intervention_id INTEGER")
     conn.commit()
 
 

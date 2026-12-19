@@ -41,22 +41,31 @@ def _brief_data(conn, station_id: str) -> dict:
         clean = pd.read_sql_query("SELECT period_start AS ts, value_raw_m, value_clean_m, label FROM "
                                   "readings_seasonal_clean WHERE station_id=? ORDER BY period_start", conn,
                                   params=(station_id,))
-    fc =pd.read_sql_query("SELECT horizon, target_ts, yhat, lo, hi, model, issued_at FROM forecasts WHERE station_id=? "
-                           "ORDER BY id DESC LIMIT 3", conn, params=(station_id,))
+    fc = pd.read_sql_query("SELECT horizon, target_ts, yhat, lo, hi, model, issued_at FROM forecasts WHERE station_id=? "
+                           "AND issued_at=(SELECT MAX(issued_at) FROM forecasts WHERE station_id=?) ORDER BY id",
+                           conn, params=(station_id, station_id))
     alerts = pd.read_sql_query("SELECT id, ts, alert_type, severity, status, message FROM alerts WHERE station_id=? "
                                "ORDER BY id DESC LIMIT 20", conn, params=(station_id,))
     tickets = pd.read_sql_query("SELECT t.id, t.state, t.notes FROM tickets t JOIN alerts a ON a.id=t.alert_id "
                                 "WHERE a.station_id=? ORDER BY t.id DESC LIMIT 10", conn, params=(station_id,))
+    st_row = conn.execute("SELECT lat, lon FROM stations WHERE station_id=?", (station_id,)).fetchone()
+    an_row = conn.execute("SELECT payload FROM station_analytics WHERE station_id=?", (station_id,)).fetchone()
+    analytics = json.loads(an_row[0]) if an_row and an_row[0] else {}
+    from backend.governance.workflow import resolve_station_location
+    loc = resolve_station_location(conn, station_id, st_row[0] if st_row else None, st_row[1] if st_row else None)
     recs = []
     for n in tickets["notes"]:
         d = json.loads(n) if n else {}
         recs += (d.get("decision_support", {}).get("recommendations") or d.get("suggested_recommendations") or [])
+        if loc["status"] != "available" and isinstance(d.get("location"), dict) and d["location"].get("status") == "available":
+            loc = d["location"]
     seen, uniq = set(), []
     for r in recs:
         if r["text"] not in seen:
             seen.add(r["text"])
             uniq.append(r)
-    return {"clean": clean, "forecasts": fc, "alerts": alerts, "tickets": tickets, "recs": uniq[:8]}
+    return {"clean": clean, "forecasts": fc, "alerts": alerts, "tickets": tickets, "recs": uniq[:8],
+            "location": loc, "analytics": analytics}
 
 
 def _chart_png(d: dict, station_id: str) -> bytes | None:
@@ -97,10 +106,33 @@ def station_pdf(conn, station_id: str) -> bytes:
         return _pdf_minimal(d, station_id)
 
 
+def _loc_text(loc: dict | None) -> str:
+    if loc and loc.get("status") == "available":
+        return f"{loc['lat']:.5f}, {loc['lon']:.5f}"
+    return "location unavailable"
+
+
+def _stage_lines(d: dict) -> tuple[str, str]:
+    an = d.get("analytics") or {}
+    pct = an.get("stage_pct_proxy")
+    cat = an.get("stage_category_proxy") or "n/a"
+    proxy = f"Daily 12-month Stage of Extraction (PROXY): {pct:.0f}% ({cat})" if pct is not None else \
+        "Daily 12-month Stage of Extraction (PROXY): n/a"
+    cgwb = an.get("cgwb_annual_assessment")
+    annual = f"Annual CGWB Block Assessment: {json.dumps(cgwb)}" if cgwb else \
+        "Annual CGWB Block Assessment: not loaded (no block assessment file in data/)"
+    return proxy, annual
+
+
 def _lines(d: dict, station_id: str) -> list[str]:
+    proxy, annual = _stage_lines(d)
+    c = d["clean"]
+    qc_counts = c["label"].value_counts().to_dict() if len(c) else {}
+    qc_str = ", ".join(f"{k}: {v}" for k, v in qc_counts.items()) or "none"
     out = [f"NeerSetu station brief: {station_id}",
-           f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}", "", "NOTICE: " + NOTICE, "",
-           "Alerts:"]
+           f"Location: {_loc_text(d.get('location'))}",
+           f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}", "", "NOTICE: " + NOTICE,
+           proxy, annual, f"QC summary: {qc_str}", "", "Alerts:"]
     for a in d["alerts"].itertuples():
         out.append(f"  #{a.id} {a.ts[:10]} {a.alert_type} {a.severity} [{a.status}]")
     out += ["", "Forecasts (conformal 90% interval):"]
@@ -108,7 +140,10 @@ def _lines(d: dict, station_id: str) -> list[str]:
         out.append(f"  {f.horizon}: {f.yhat:.2f} m  [{f.lo:.2f}, {f.hi:.2f}]  ({f.model}) target {f.target_ts}")
     out += ["", "Recommendations (cited):"]
     for r in d["recs"]:
-        out.append("  - " + r["text"])
+        txt = r["text"]
+        if r.get("citations") and "[" not in txt:
+            txt += " " + " ".join(f"[{c[0]}, p.{c[1]}]" for c in r["citations"])
+        out.append("  - " + txt)
     if not d["recs"]:
         out.append("  (none)")
     return out
@@ -124,9 +159,16 @@ def _pdf_reportlab(d: dict, station_id: str) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title=f"NeerSetu brief {station_id}")
     ss = getSampleStyleSheet()
+    proxy, annual = _stage_lines(d)
+    c = d["clean"]
+    qc_counts = c["label"].value_counts().to_dict() if len(c) else {}
+    qc_str = ", ".join(f"{k}: {v}" for k, v in qc_counts.items()) or "none"
     els = [Paragraph(f"NeerSetu station brief: {station_id}", ss["Title"]),
-           Paragraph(datetime.now(timezone.utc).strftime("Generated %Y-%m-%d %H:%M UTC"), ss["Normal"]),
-           Spacer(1, 6), Paragraph(f"<b>Notice:</b> {NOTICE}", ss["Normal"]), Spacer(1, 8)]
+           Paragraph(f"Location: {_loc_text(d.get('location'))} · "
+                     + datetime.now(timezone.utc).strftime("Generated %Y-%m-%d %H:%M UTC"), ss["Normal"]),
+           Spacer(1, 6), Paragraph(f"<b>Notice:</b> {NOTICE}", ss["Normal"]),
+           Paragraph(proxy, ss["Normal"]), Paragraph(annual, ss["Normal"]),
+           Paragraph(f"<b>QC summary:</b> {qc_str}", ss["Normal"]), Spacer(1, 8)]
     png = _chart_png(d, station_id)
     if png:
         els += [Image(io.BytesIO(png), width=17 * cm, height=6.8 * cm), Spacer(1, 8)]
@@ -141,7 +183,10 @@ def _pdf_reportlab(d: dict, station_id: str) -> bytes:
                              ss["Normal"]))
     els.append(Paragraph("Recommendations with citations", ss["Heading2"]))
     for r in d["recs"] or [{"text": "none"}]:
-        els.append(Paragraph("• " + r["text"].replace("&", "&amp;").replace("<", "&lt;"), ss["Normal"]))
+        txt = r["text"]
+        if r.get("citations") and "[" not in txt:
+            txt += " " + " ".join(f"[{c[0]}, p.{c[1]}]" for c in r["citations"])
+        els.append(Paragraph("• " + txt.replace("&", "&amp;").replace("<", "&lt;"), ss["Normal"]))
     doc.build(els)
     return buf.getvalue()
 

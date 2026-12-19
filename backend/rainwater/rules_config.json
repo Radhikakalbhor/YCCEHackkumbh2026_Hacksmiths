@@ -1,0 +1,268 @@
+{
+  "_comment": "Declarative CGWB / BIS screening-level rule thresholds and unit cost benchmarks for Rainwater Harvesting structures. Site verification by a qualified engineer or hydrogeologist is mandatory.",
+  "disclaimer": "Screening-level recommendation only; requires field inspection, soil/percolation testing, water-quality testing, and verification by a qualified engineer or hydrogeologist before design or construction.",
+  "structures_order": [
+    "rooftop_tank",
+    "recharge_pit",
+    "recharge_well",
+    "percolation_tank",
+    "farm_pond",
+    "check_dam"
+  ],
+  "soil_infiltration_thresholds_mm_per_hr": {
+    "high_min": 25.0,
+    "moderate_min": 5.0,
+    "basis": "CGWB Manual on Artificial Recharge to Ground Water (2007) infiltration suitability classes"
+  },
+  "structures": {
+    "rooftop_tank": {
+      "label": "Rooftop Rainwater Storage Tank",
+      "basis": [
+        "BIS IS 15797:2008 (Roof Top Rainwater Harvesting Guidelines)",
+        "CGWB Guide on Rooftop Rainwater Harvesting (2007)"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 150.0,
+        "high_rainfall_mm": 400.0,
+        "min_roof_area_m2": 15.0,
+        "high_roof_area_m2": 25.0,
+        "preferred_open_land_m2": 4.0,
+        "min_net_volume_m3_for_high": 5.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "roof_area_m2",
+        "open_land_area_m2",
+        "water_quality",
+        "groundwater_depth_m_bgl"
+      ],
+      "critical_inputs_for_high": ["annual_rainfall_mm", "roof_area_m2"],
+      "cost_range": {
+        "min_inr_per_m3": 8000,
+        "max_inr_per_m3": 14000,
+        "default_min_inr": 45000,
+        "default_max_inr": 180000,
+        "default_assumed_capacity_m3": "5-15 m3 (when demand/dry-period sizing inputs are absent)",
+        "unit_rate_source": "CGWB Rooftop RWH Guide / State Rural Water Supply ferrocement & masonry tank screening benchmark",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Includes first-flush diverter, leaf screen, piped gutters, and covered masonry/ferrocement or food-grade HDPE tank.",
+          "Excludes extensive structural roof repairs or electric booster pumps."
+        ]
+      }
+    },
+    "recharge_pit": {
+      "label": "Filter-Filled Recharge Pit",
+      "basis": [
+        "CGWB Manual on Artificial Recharge to Ground Water (2007), Section 5.2 (Recharge Pits)",
+        "BIS IS 15797:2008 Section 6 (Artificial Recharge Filter Media)"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 250.0,
+        "high_rainfall_mm": 500.0,
+        "min_roof_area_m2": 20.0,
+        "max_roof_area_without_multipit_m2": 1000.0,
+        "min_open_land_m2": 4.0,
+        "min_groundwater_depth_m_bgl": 3.0,
+        "max_slope_pct": 15.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "roof_area_m2",
+        "soil_permeability",
+        "slope_pct",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "critical_inputs_for_high": [
+        "soil_permeability",
+        "groundwater_depth_m_bgl",
+        "open_land_area_m2",
+        "water_quality"
+      ],
+      "cost_range": {
+        "min_inr": 25000,
+        "max_inr": 65000,
+        "unit_rate_source": "CGWB Artificial Recharge Manual & MGNREGS urban/semi-urban filter pit screening range",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Assumes single residential/institutional pit (approx. 1.5 m x 1.5 m x 2.0-3.0 m deep) lined with brick/stone masonry and graded boulder-gravel-coarse sand filter media.",
+          "Hard-rock excavation or deeper desilting chambers increase cost."
+        ]
+      }
+    },
+    "recharge_well": {
+      "label": "Recharge Shaft / Injection Recharge Well",
+      "basis": [
+        "CGWB Manual on Artificial Recharge to Ground Water (2007), Section 5.4 (Recharge Shafts & Injection Wells)",
+        "CGWB Master Plan for Artificial Recharge (2020) water-quality protection safeguards"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 300.0,
+        "high_rainfall_mm": 500.0,
+        "min_catchment_area_m2": 100.0,
+        "min_open_land_m2": 12.0,
+        "min_groundwater_depth_m_bgl": 5.0,
+        "preferred_groundwater_depth_m_bgl": 8.0,
+        "max_slope_pct": 12.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "roof_area_m2",
+        "soil_permeability",
+        "geology_aquifer",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "critical_inputs_for_high": [
+        "groundwater_depth_m_bgl",
+        "geology_aquifer",
+        "water_quality"
+      ],
+      "cost_range": {
+        "min_inr": 60000,
+        "max_inr": 220000,
+        "unit_rate_source": "CGWB Artificial Recharge Shaft & Borewell Recharge screening benchmark",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Assumes pre-filtration/desilting chamber, 150-200 mm PVC slotted casing, and shallow/medium shaft drilling (15-40 m).",
+          "Deep basalt/hard-rock drilling (>60 m) can exceed upper bound."
+        ]
+      }
+    },
+    "percolation_tank": {
+      "label": "Community Percolation Tank",
+      "basis": [
+        "CGWB Manual on Artificial Recharge to Ground Water (2007), Section 6.3 (Percolation Tanks)",
+        "MoRD / DoLR Integrated Watershed Management Guidelines"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 450.0,
+        "high_rainfall_mm": 650.0,
+        "min_open_land_m2": 1000.0,
+        "high_open_land_m2": 2500.0,
+        "min_groundwater_depth_m_bgl": 3.0,
+        "preferred_groundwater_depth_m_bgl": 5.0,
+        "max_slope_pct": 10.0,
+        "high_slope_pct": 5.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "soil_permeability",
+        "slope_pct",
+        "geology_aquifer",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "critical_inputs_for_high": [
+        "soil_permeability",
+        "slope_pct",
+        "geology_aquifer",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl"
+      ],
+      "cost_range": {
+        "min_inr": 350000,
+        "max_inr": 1800000,
+        "unit_rate_source": "CGWB / DoLR Watershed Percolation Tank typical SOR screening band",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Covers earthwork excavation, compacted earthen embankment, pitching, and masonry waste-weir spillway for a 5-25 MCFT/small-catchment basin.",
+          "Excludes land acquisition and rock blasting."
+        ]
+      }
+    },
+    "farm_pond": {
+      "label": "Farm Pond (Agricultural Surface Storage)",
+      "basis": [
+        "ICAR / CRIDA Farm Pond Guidelines for Rainfed Agriculture",
+        "MGNREGS / State Agriculture Dept. Farm Pond Technical Norms"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 350.0,
+        "high_rainfall_mm": 550.0,
+        "min_open_land_m2": 250.0,
+        "high_open_land_m2": 1000.0,
+        "max_slope_pct": 15.0,
+        "preferred_slope_pct": 8.0,
+        "min_groundwater_depth_m_bgl": 2.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "soil_permeability",
+        "slope_pct",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "critical_inputs_for_high": [
+        "soil_permeability",
+        "slope_pct",
+        "open_land_area_m2"
+      ],
+      "cost_range": {
+        "min_inr": 75000,
+        "max_inr": 350000,
+        "unit_rate_source": "State Agriculture / MGNREGS unlined-to-lined farm pond screening benchmark (15x15x3 m to 30x30x3 m)",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Assumes mechanical excavation of 600-2,000 m3 dugout pond with silt trap and inlet/outlet.",
+          "HDPE geomembrane lining required in high-permeability soils adds ~INR 60,000-150,000."
+        ]
+      }
+    },
+    "check_dam": {
+      "label": "Check Dam / Masonry Nala Bund",
+      "basis": [
+        "CGWB Manual on Artificial Recharge to Ground Water (2007), Section 6.1 (Check Dams / Nala Bunds)",
+        "CPWD / State Minor Irrigation Watershed Design Norms"
+      ],
+      "thresholds": {
+        "min_rainfall_mm": 400.0,
+        "high_rainfall_mm": 650.0,
+        "min_open_land_m2": 300.0,
+        "high_open_land_m2": 1500.0,
+        "min_slope_pct": 0.5,
+        "ideal_slope_min_pct": 2.0,
+        "ideal_slope_max_pct": 10.0,
+        "max_slope_pct": 20.0,
+        "min_groundwater_depth_m_bgl": 4.0
+      },
+      "relevant_inputs": [
+        "annual_rainfall_mm",
+        "soil_permeability",
+        "slope_pct",
+        "geology_aquifer",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "critical_inputs_for_high": [
+        "slope_pct",
+        "geology_aquifer",
+        "open_land_area_m2",
+        "groundwater_depth_m_bgl",
+        "water_quality"
+      ],
+      "cost_range": {
+        "min_inr": 250000,
+        "max_inr": 1500000,
+        "unit_rate_source": "CGWB Watershed Check Dam / Minor Irrigation masonry barrier screening band",
+        "currency": "INR",
+        "year": 2024,
+        "assumptions": [
+          "Assumes 1st/2nd-order seasonal stream barrier (1.5-2.5 m crest height) with cutoff trench and apron.",
+          "Final cost requires hydrological flood-peak survey and geotechnical foundation investigation."
+        ]
+      }
+    }
+  }
+}

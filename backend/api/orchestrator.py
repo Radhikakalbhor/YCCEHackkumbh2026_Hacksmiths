@@ -172,10 +172,16 @@ class Orchestrator:
                                                   "has_coordinates": getattr(r[1], "has_coordinates", None),
                                                   "timestamp_format": getattr(r[1], "timestamp_format", None)})
         touched = sorted(norm["station_id"].astype(str).unique())
+        ingest_coords: dict[str, tuple[float | None, float | None]] = {}
+        if "lat" in norm and "lon" in norm:
+            for sid, g in norm.groupby("station_id", sort=False):
+                la = g["lat"].dropna().iloc[0] if g["lat"].notna().any() else None
+                lo = g["lon"].dropna().iloc[0] if g["lon"].notna().any() else None
+                ingest_coords[str(sid)] = (float(la) if la is not None else None, float(lo) if lo is not None else None)
         result.update({"rows": len(norm), "stations": touched, "resolution": getattr(rep, "resolution", "timestamp"),
                        "mapping": rep.to_dict() if hasattr(rep, "to_dict") else None})
         if getattr(rep, "resolution", "timestamp") == "seasonal":
-            return await self._run_seasonal(step, emit, result, touched, timings, t0, lang, run_rag)
+            return await self._run_seasonal(step, emit, result, touched, timings, t0, lang, run_rag, ingest_coords)
 
         # 2 QC layers, 3 classification
         from backend.qc import pipeline as qcp
@@ -217,7 +223,7 @@ class Orchestrator:
                                 lambda r: {"alerts": len(r["alerts"]), "offline_mode": r["offline_mode"]})
 
         # 9 tickets + push
-        tickets = await step(9, lambda: self._db(self._tickets, alerts, rag),
+        tickets = await step(9, lambda: self._db(self._tickets, alerts, rag, ingest_coords),
                              lambda r: {"tickets": r})
         result.update({"analytics": {s: _analytics_public(v) for s, v in analytics.items()},
                        "forecasts": forecasts, "alerts": alerts, "rag": rag, "translation": translated,
@@ -231,7 +237,7 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ seasonal (year + season) pipeline
     async def _run_seasonal(self, step, emit: Emit, result: dict, touched: list[str], timings: dict, t0: float,
-                            lang: str, run_rag: bool) -> dict:
+                            lang: str, run_rag: bool, ingest_coords: dict | None = None) -> dict:
         """Steps 2-9 for coarse seasonal series: rule/statistical QC (no 6-hourly discriminator), seasonal analytics,
         seasonal/annual forecasts, seasonal alerts; translation, RAG and tickets as in the DWLR path."""
         from backend.alerts import seasonal as sal
@@ -273,7 +279,7 @@ class Orchestrator:
         rag = (await rag_task) or {}
         translated = await step(8, lambda: self._db(self._translate, alerts, rag, lang),
                                 lambda r: {"alerts": len(r["alerts"]), "offline_mode": r["offline_mode"]})
-        tickets = await step(9, lambda: self._db(self._tickets, alerts, rag), lambda r: {"tickets": len(r)})
+        tickets = await step(9, lambda: self._db(self._tickets, alerts, rag, ingest_coords), lambda r: {"tickets": len(r)})
         result.update({"analytics_summary": _risk_dist(analytics), "forecast_report": fc_report,
                        "alerts_summary": {"events": len(alerts), "by_trigger": _count(alerts, "trigger"),
                                           "by_action": _count(alerts, "action")},
@@ -462,12 +468,14 @@ class Orchestrator:
             out["rag"][s] = items
         return out
 
-    def _tickets(self, alerts: list[dict], rag: dict) -> list[int]:
+    def _tickets(self, alerts: list[dict], rag: dict, coords: dict | None = None) -> list[int]:
         from backend.governance import workflow as W
         ids = []
+        coords = coords or {}
         for a in alerts:
             if a["action"] in ("raised", "escalated") and a["severity"] in ("Warning", "Critical"):
-                tid = W.open_ticket(self.conn, a["alert_id"])
+                la, lo = coords.get(a["station_id"], (None, None))
+                tid = W.open_ticket(self.conn, a["alert_id"], lat=la, lon=lo)
                 if a["station_id"] in rag:
                     t = W._ticket(self.conn, tid)
                     t["notes"]["suggested_recommendations"] = rag[a["station_id"]]["recommendations"]
@@ -519,8 +527,13 @@ def _risk_dist(analytics: dict | None) -> dict:
 
 
 def _analytics_public(a: dict) -> dict:
+    from backend.analytics.recharge import match_cgwb_assessment
+
+    meta = a.get("meta") or {}
+    cgwb = match_cgwb_assessment(meta.get("district"), meta.get("block"))
     return {"risk": a["risk"].level, "risk_score": a["risk"].score, "risk_reasons": a["risk"].reasons,
             "stage_pct_proxy": a["stage_pct"], "stage_category_proxy": a["stage_category"], "stage_is_proxy": True,
+            "cgwb_annual_assessment": cgwb,
             "slope_30d_m_per_day": a["slope_30d"], "trend_m_per_year": a["trend_m_per_year"],
             "depth_percentile": a["depth_percentile"], "rain_lag_days": a["rain_corr"]["best_lag_days"],
             "norms_verified": bool(_norms_verified())}

@@ -30,16 +30,18 @@ Linux/Docker: `docker compose up` (Makefile targets mirror run.ps1).
 | `backend/alerts` | Watch/Warning/Critical with persistence, hysteresis, cooldown, dedup, monsoon awareness |
 | `backend/rag` | corpus fetch, PyMuPDF chunking, e5 + FAISS/BM25 + reranker, citation verifier |
 | `backend/i18n` | Bhashini client (3 s), cache, mr/hi templates, offline-English fallback |
-| `backend/governance` | JWT RBAC (4 roles), ticket state machine, audit log |
-| `backend/api` | FastAPI app + 9-step async orchestrator with per-step WebSocket events |
-| `frontend` | 4 role dashboards, Leaflet map, trend chart, pipeline timeline, officer PWA |
+| `backend/governance` | JWT RBAC (4 roles + ADMIN), ticket state machine, audit log |
+| `backend/rainwater` | Rainwater harvesting calculator, CGWB/BIS recommender, GIS, analytics bridge, governance |
+| `backend/api` | FastAPI app + 9-step async orchestrator + `/weather/*` + `/rainwater/*` routers |
+| `frontend` | Role dashboards, Rainwater Harvesting Planner, Leaflet map, 3D Explorer, trend charts, officer PWA |
 | `eval`, `tests` | evaluation suite (network-off latency), unit/e2e tests |
 
 ## API essentials
 `POST /upload` (multipart file) · `POST /ingest` (JSON) · `WS /ws/stream` · `POST /replay` (speed = data-s per s) ·
 `WS /ws/events` (pipeline steps, alerts) · `POST /auth/login` · `GET /map` · `GET /stations/{id}/series` ·
 `GET /alerts?lang=mr` · ticket transitions `POST /tickets/{id}/{decision_support|assign|report|close}` ·
-`GET /export/{id}.csv|.pdf`.
+`GET /export/{id}.csv|.pdf` · Rainwater Planner `POST /rainwater/{calculate|assessments|interventions}` &
+`GET /rainwater/{layers|nearby-stations|interventions/{id}/performance}` (see [docs/RAINWATER_HARVESTING.md](docs/RAINWATER_HARVESTING.md)).
 
 ## Configuration (env)
 `NEERSETU_DB`, `NEERSETU_JWT_SECRET`, `NEERSETU_LLM` (default qwen2.5:3b), `OLLAMA_URL`,
@@ -49,3 +51,5 @@ Linux/Docker: `docker compose up` (Makefile targets mirror run.ps1).
 ## Honesty notes
 All reported metrics are on simulated data. Specific-yield / infiltration norms are **unverified placeholders**
 (GEC-2015 PDF unavailable) and are flagged in the UI and PDF briefs. The stage of extraction is a proxy.
+Rainwater harvesting calculations tag all values (`measured`/`reference`/`estimated`/`simulated`), omit monthly charts or
+structure dimensions when real inputs are absent, and report pre/post DWLR changes strictly as associations (`Attribution not established`).

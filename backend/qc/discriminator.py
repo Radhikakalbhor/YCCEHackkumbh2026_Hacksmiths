@@ -91,6 +91,8 @@ class Discriminator:
         force(obs & (X["near_flat_days"].fillna(0).to_numpy() >= 1.0)
               & (X["log_var_ratio"].fillna(0).to_numpy() < -1), "SENSOR_FLATLINE",
               "changes <= 4.5 mm (quantisation only) for >= 1 day")
+        forbid(obs & (X["near_flat_days"].fillna(0).to_numpy() >= 1.0), "TRUE_DEPLETION",
+               "near-flat quantised signal cannot be depletion")
         if confirmed:
             # i..i+k all near-flat and the run already spans >= 1 day by i+k
             run = X["p_near_flat_run"].fillna(0).to_numpy()
@@ -98,21 +100,27 @@ class Discriminator:
             force(obs & (run >= config.CONFIRM_K + 1) & (run_days >= 1.0)
                   & (X["log_var_ratio"].fillna(0).to_numpy() < -0.7),
                   "SENSOR_FLATLINE", "near-flat run covering this reading and the confirmation window")
-        # a fault must never become TRUE_DEPLETION without corroboration: neighbors deepening too, or a
-        # rainfall deficit. Single stations without rainfall therefore cannot escalate to depletion.
+        # a fault must never become TRUE_DEPLETION without corroboration: neighbors deepening too (when neighbors
+        # exist, they must corroborate rather than letting dry-season rain_ok override them), or rainfall deficit
+        # when no neighbors are available. Rising slopes and abrupt held steps are also forbidden as depletion.
         s7 = X["slope7"].to_numpy()
+        has_nb = X["has_nb"].to_numpy() > 0
         nbs = X["nb_slope7_med"].to_numpy()
-        nb_ok = (X["has_nb"].to_numpy() > 0) & np.isfinite(nbs) & (np.nan_to_num(nbs) > 0.002) & \
-            (np.nan_to_num(nbs) >= 0.25 * np.maximum(np.nan_to_num(s7), 0.002))
+        nb_div30 = np.nan_to_num(X["nb_div30"].to_numpy(), nan=0.0)
+        nb_ok = has_nb & np.isfinite(nbs) & (np.nan_to_num(nbs) > 0.002) & \
+            (np.nan_to_num(nbs) >= 0.25 * np.maximum(np.nan_to_num(s7), 0.002)) & (nb_div30 <= 1.0)
         ra = X["rain_anom"].to_numpy()
-        rain_ok = (X["has_rain"].to_numpy() > 0) & np.isfinite(ra) & (np.nan_to_num(ra) < -0.2)
+        rain_ok = (~has_nb) & (X["has_rain"].to_numpy() > 0) & np.isfinite(ra) & (np.nan_to_num(ra) < -0.2)
         forbid(obs & ~(nb_ok | rain_ok), "TRUE_DEPLETION", "no neighbor or rainfall-deficit corroboration")
+        forbid(obs & (np.nan_to_num(s7) <= 0), "TRUE_DEPLETION", "non-deepening 7d slope cannot be depletion")
         # step offset: an abrupt jump that is still held, not reproduced by neighbors -> sensor offset
         hold = X["jump_hold"].to_numpy()
         since = X["since_jump_days"].to_numpy()
         nb_off = np.where(np.nan_to_num(since) <= 7, X["nb_offset7"].to_numpy(), X["nb_offset30"].to_numpy())
         jsz = X["jump_size_m"].to_numpy()
         held = np.isfinite(hold) & (hold >= 0.6) & (hold <= 1.5) & (np.abs(np.nan_to_num(jsz)) >= 0.25)
+        forbid(obs & held & (X["step_ratio7"].fillna(0).to_numpy() >= 0.7), "TRUE_DEPLETION",
+               "abrupt step jump held (sensor offset, not gradual drawdown)")
         # the station's offset from its neighbors ≈ the jump itself: neighbors did not move with it
         rel = X["rel_level_dev"].to_numpy()
         # level relative to neighbors is displaced in the jump's direction by >= half the jump, and the jump
@@ -126,10 +134,11 @@ class Discriminator:
         if confirmed:
             slope = X["p_slope_plaus"].to_numpy()
             revert = X["p_revert"].to_numpy()
-            # depletion must persist (not revert) and stay within plausible drawdown rates
+            # depletion must persist (not revert) and stay within plausible deepening drawdown rates
             forbid(obs & (np.nan_to_num(revert) > 0.75) & (np.nan_to_num(np.abs(X["dev"].to_numpy())) > 6),
                    "TRUE_DEPLETION", "excursion reverted within k readings")
-            forbid(obs & (np.abs(np.nan_to_num(slope)) > 4), "TRUE_DEPLETION", "slope exceeds plausible drawdown")
+            forbid(obs & ((np.nan_to_num(slope) < 0) | (np.abs(np.nan_to_num(slope)) > 4)),
+                   "TRUE_DEPLETION", "confirmed slope is negative or exceeds plausible drawdown")
         return P, reasons
 
     def _why(self, model, X: pd.DataFrame, feats: list[str], rows: np.ndarray, cls: np.ndarray) -> list[dict]:

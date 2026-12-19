@@ -88,3 +88,70 @@ def test_outcome_requires_post_data(tmp_path):
         with pytest.raises(W.WorkflowError, match="validated post-intervention"):
             W.close(c, tid, tok["WATER_MANAGER"])
         assert W.auto_close_ready(c) == []
+
+
+def test_ticket_geotag_fallback_and_location_unavailable(tmp_path):
+    from backend.export import reports
+
+    with db.session(tmp_path / "geo.db") as c:
+        ids, tok, aid_reg, ts = _seed(c)
+        # 1. Ingested coords take precedence when provided
+        tid_ing = W.open_ticket(c, aid_reg, lat=21.55, lon=79.55)
+        t_ing = W._ticket(c, tid_ing)
+        assert t_ing["location_status"] == "available"
+        assert abs(t_ing["lat"] - 21.55) < 1e-6 and t_ing["notes"]["location"]["source"] == "ingested"
+
+        # 2. Fallback to station registry when ingested coords are omitted
+        aid_reg2 = int(c.execute(
+            "INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at) "
+            "VALUES ('ST1', ?, 'depth', 'Warning', 'd', 'OPEN', ?) RETURNING id",
+            (ts[45].isoformat(), db.now_iso()),
+        ).fetchone()[0])
+        tid_reg = W.open_ticket(c, aid_reg2)
+        t_reg = W._ticket(c, tid_reg)
+        assert t_reg["location_status"] == "available"
+        assert abs(t_reg["lat"] - 21.1) < 1e-6 and t_reg["notes"]["location"]["source"] == "station_registry"
+
+        # 3. No coords anywhere (e.g., seasonal station without lat/lon) -> explicit 'location unavailable'
+        db.upsert_station(c, "NO_COORDS_1", lat=None, lon=None, resolution="seasonal")
+        aid_none = int(c.execute(
+            "INSERT INTO alerts(station_id, ts, alert_type, severity, message, status, created_at) "
+            "VALUES ('NO_COORDS_1', ?, 'seasonal_depth', 'Warning', 'd', 'OPEN', ?) RETURNING id",
+            ("2022-05-01", db.now_iso()),
+        ).fetchone()[0])
+        tid_none = W.open_ticket(c, aid_none)
+        t_none = W._ticket(c, tid_none)
+        assert t_none["lat"] is None and t_none["lon"] is None
+        assert t_none["location_status"] == "location unavailable"
+        assert "Location: location unavailable" in "\n".join(reports._lines(reports._brief_data(c, "NO_COORDS_1"), "NO_COORDS_1"))
+
+
+def test_officer_report_optional_photo_upload(tmp_path):
+    from backend import config
+    old_root = config.ROOT
+    try:
+        with db.session(tmp_path / "photo.db") as c:
+            ids, tok, aid, ts = _seed(c)
+            tid = W.open_ticket(c, aid)
+            W.decision_support(c, tid, tok["WATER_MANAGER"], [{"text": "x [d, p.1]", "citations": [["d", 1]]}])
+            W.assign(c, tid, tok["WATER_MANAGER"], ids["FIELD_OFFICER"], "x")
+            rep = W.submit_report(c, tid, tok["FIELD_OFFICER"], 21.1, 79.0, ts[60].isoformat(), "check dam")
+            rid = rep["notes"]["report"]["report_id"]
+
+            # Reject invalid file type / oversized file
+            with pytest.raises(W.WorkflowError):
+                W.attach_report_photo(c, rid, tok["FIELD_OFFICER"], b"not an image", "text/plain")
+            with pytest.raises(W.WorkflowError):
+                W.attach_report_photo(c, rid, tok["FIELD_OFFICER"], b"\x89PNG\r\n\x1a\n" + b"0" * W.MAX_PHOTO_BYTES, "image/png")
+
+            # Valid PNG saved outside DB and linked by report_id
+            png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            out = W.attach_report_photo(c, rid, tok["FIELD_OFFICER"], png, "image/png")
+            assert out["report_id"] == rid and out["photo_path"].endswith(f"report_{rid}.png")
+            saved = config.ROOT / out["photo_path"]
+            assert saved.exists() and saved.read_bytes() == png
+            row = c.execute("SELECT photo_path FROM officer_reports WHERE id=?", (rid,)).fetchone()
+            assert row[0] == out["photo_path"]
+            saved.unlink(missing_ok=True)
+    finally:
+        config.ROOT = old_root

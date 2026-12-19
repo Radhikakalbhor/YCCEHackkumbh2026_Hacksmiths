@@ -62,3 +62,19 @@ def test_protected_spans_and_cache(tr, monkeypatch):
     assert "NGP_014" in r1["text"] and "[gec2015_guidelines, p.12]" in r1["text"]
     monkeypatch.setattr(T.Translator, "_bhashini", lambda self, s, src, lang: "बिना प्लेसहोल्डर")
     assert tr.translate("Other text at NGP_015", "mr")["offline_mode"]        # lost span → reject
+
+
+def test_additional_bhashini_languages_and_offline_fallback(tr, monkeypatch):
+    assert set(["en", "mr", "hi", "gu", "ta", "te", "bn", "kn"]) <= set(T.LANGS)
+    p = {"station_id": "NGP_014", "severity": "Critical", "depth_m": 23.4}
+    # Without Bhashini credentials, additional languages fall back cleanly to English with offline_mode=True
+    for lang in ("gu", "ta", "te", "bn", "kn"):
+        r = tr.render_alert("alert.depth", p, lang)
+        assert r["offline_mode"] and r["lang"] == "en" and r["tag"] == "offline mode"
+        assert "NGP_014" in r["text"] and "23.4" in r["text"]
+    # With Bhashini mocked, additional languages translate while protecting station IDs, numbers, and citations
+    monkeypatch.setattr(T.Translator, "_bhashini", lambda self, s, src, lang: f"[{lang}] " + s)
+    for lang in ("gu", "ta", "te", "bn", "kn"):
+        res = tr.translate("Station NGP_014 fell 1.25 m [atal_bhujal_guidelines, p.10].", lang)
+        assert not res["offline_mode"] and res["mode"] == "bhashini" and res["lang"] == lang
+        assert "NGP_014" in res["text"] and "1.25 m" in res["text"] and "[atal_bhujal_guidelines, p.10]" in res["text"]

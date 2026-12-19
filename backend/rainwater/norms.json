@@ -1,0 +1,73 @@
+{
+  "_comment": "Reference parameters for screening-level rainwater harvesting calculations. Verified engineering site tests override these defaults.",
+  "runoff_coefficients": {
+    "rcc_concrete": {
+      "label": "RCC / flat concrete roof",
+      "coefficient": 0.85,
+      "range": [0.80, 0.90],
+      "source": "BIS IS 15797:2008 / CGWB Guide on Artificial Recharge to Ground Water (2007)",
+      "provenance": "reference"
+    },
+    "gi_sheet": {
+      "label": "Corrugated metal / GI sheet roof",
+      "coefficient": 0.90,
+      "range": [0.85, 0.95],
+      "source": "BIS IS 15797:2008 (corrugated GI/metal sheeting)",
+      "provenance": "reference"
+    },
+    "tiled": {
+      "label": "Sloped clay / concrete tiled roof",
+      "coefficient": 0.75,
+      "range": [0.70, 0.85],
+      "source": "CGWB Manual on Artificial Recharge to Ground Water (2007)",
+      "provenance": "reference"
+    },
+    "asbestos_sheet": {
+      "label": "Asbestos-cement sheet roof",
+      "coefficient": 0.80,
+      "range": [0.75, 0.85],
+      "source": "BIS IS 15797:2008",
+      "provenance": "reference"
+    },
+    "brick_pavement": {
+      "label": "Brick / lime-terrace paved courtyard",
+      "coefficient": 0.60,
+      "range": [0.50, 0.65],
+      "source": "CGWB Guide on Rooftop Rainwater Harvesting (2007)",
+      "provenance": "reference"
+    },
+    "unpaved_open": {
+      "label": "Unpaved compacted open ground",
+      "coefficient": 0.20,
+      "range": [0.10, 0.30],
+      "source": "CGWB Manual (2007) open natural surface runoff range",
+      "provenance": "reference"
+    }
+  },
+  "roof_type_aliases": {
+    "concrete": "rcc_concrete",
+    "flat_concrete": "rcc_concrete",
+    "rcc": "rcc_concrete",
+    "metal": "gi_sheet",
+    "corrugated_metal": "gi_sheet",
+    "tin": "gi_sheet",
+    "tile": "tiled",
+    "tiles": "tiled",
+    "asbestos": "asbestos_sheet",
+    "paved": "brick_pavement",
+    "courtyard": "brick_pavement",
+    "unpaved": "unpaved_open",
+    "open": "unpaved_open"
+  },
+  "defaults": {
+    "first_flush_loss_fraction": 0.10,
+    "first_flush_loss_source": "Screening-level 10% combined first-flush divergence and filter/conveyance loss assumption (CGWB rooftop guide practice; user-adjustable).",
+    "recharge_capture_efficiency": 0.85,
+    "recharge_capture_source": "Screening-level 85% infiltration efficiency for directed recharge runoff (15% assigned to uncaptured spill/evaporation loss; requires hydrogeological verification)."
+  },
+  "season_months": {
+    "pre-monsoon": [2, 3, 4, 5],
+    "monsoon": [6, 7, 8, 9, 10],
+    "post-monsoon": [11, 12, 1]
+  }
+}

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { boundsOf, splitWells, toGeoJSON } from './wells.js'
+import { readFileSync } from 'node:fs'
+import { boundsOf, sourceOf, splitWells, toGeoJSON } from './wells.js'
 
 test('wells without valid coordinates are excluded, not defaulted', () => {
   const st = [
@@ -53,4 +54,31 @@ test('all 10 severity filter combinations work accurately across all 5 categorie
     const gj = toGeoJSON(plotted)
     assert.equal(gj.features.length, expectedIds.length)
   }
+})
+
+test('demo simulated wells remain strictly separated from actual wells', () => {
+  const demo = JSON.parse(readFileSync(new URL('./demo/nagpur_demo_wells.json', import.meta.url), 'utf8'))
+  assert.ok(demo.length >= 8 && demo.length <= 12)
+  assert.ok(demo.every((w) => sourceOf(w) === 'SIMULATED' && w.location_note === 'simulated location'))
+  assert.ok(demo.some((w) => w.qc_status === 'SENSOR_SPIKE'))
+  assert.ok(demo.some((w) => w.qc_status === 'SENSOR_DRIFT' || w.qc_status === 'SENSOR_FLATLINE'))
+  assert.ok(demo.some((w) => w.qc_status === 'GAP'))
+  assert.ok(demo.some((w) => w.qc_status === 'TRUE_DEPLETION' && w.risk === 'Critical'))
+
+  const actual = [{ station_id: 'VID_1', lat: 21.12, lon: 79.08, risk: 'Low', qc_flags: 0 }]
+  const combined = [...actual, ...demo]
+
+  const onlyActual = splitWells(combined, null, 'ACTUAL')
+  assert.deepEqual(onlyActual.plotted.map((w) => w.station_id), ['VID_1'])
+  assert.ok(onlyActual.plotted.every((w) => w.source === 'ACTUAL'))
+
+  const onlySim = splitWells(combined, null, 'SIMULATED')
+  assert.equal(onlySim.plotted.length, demo.length)
+  assert.ok(onlySim.plotted.every((w) => w.source === 'SIMULATED'))
+
+  const all = splitWells(combined, null, 'ALL')
+  assert.equal(all.plotted.length, demo.length + 1)
+  const gj = toGeoJSON(all.plotted)
+  assert.equal(gj.features.find((f) => f.properties.id === 'VID_1').properties.sim, 0)
+  assert.equal(gj.features.find((f) => f.properties.id === 'SIM_NGP_10').properties.sim, 1)
 })

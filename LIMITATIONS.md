@@ -18,7 +18,14 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
   mostly read as NORMAL. A neighbour-divergence gate was tried and removed because it raised more false drifts
   than true ones.
 - **Uncorroborated depletion becomes SENSOR_DRIFT by design.** A single station with no neighbours and no rainfall
-  can never escalate to TRUE_DEPLETION.
+  can never escalate to TRUE_DEPLETION. On the held-out QC evaluation (6,949 fault readings), 179 `SENSOR_DRIFT`
+  readings (2.58%: 178 `exp_drift` when neighbours are hidden and dry-season `rain_anom < -0.2`, plus 1 `step`)
+  still pass as `TRUE_DEPLETION`; `SENSOR_SPIKE`, `SENSOR_FLATLINE`, and `GAP` have 0.00% fault-to-depletion confusion.
+- **No block-level CGWB assessment file in `data/`.** Daily stage of extraction is strictly a rolling 12-month
+  `proxy` (`stage_is_proxy=True`); `cgwb_annual_assessment` reports `not loaded` until an assessment CSV is placed in `data/`.
+- **PostgreSQL test without `DATABASE_URL`.** When `DATABASE_URL` is unset, `backend/db.py` falls back to local SQLite
+  so all operational/pipeline tests run offline, except `tests/test_db.py::test_schema_and_immutability` which tests
+  PostgreSQL `information_schema` and `psycopg.Error` directly.
 - **First-year false alarms.** Until a station has a year of validated history, the decline trigger uses absolute
   thresholds, so normal pre-monsoon pumping drawdown can raise Watch/Warning alerts. This is most of the remaining
   false crises in the ablation (`EVAL_REPORT.md` §1).
@@ -63,9 +70,10 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
   - Wells with < 5 usable years are marked low-confidence.
 
 ## Integrations
-- **Bhashini untested against the live API** (no credentials on this machine). The client follows the ULCA
-  pipeline API, with a 3 s timeout. Marathi and Hindi alert templates work offline; free text falls back to English
-  with an "offline mode" tag.
+- **Bhashini untested against the live API** (no `BHASHINI_*` credentials on this machine). The client follows the ULCA
+  pipeline API with a 3 s timeout across 8 exposed languages (`en`, `mr`, `hi`, `gu`, `ta`, `te`, `bn`, `kn`).
+  Marathi (`mr`) and Hindi (`hi`) alert templates work offline; `gu`/`ta`/`te`/`bn`/`kn` and free text fall back to
+  English with an `"offline mode"` tag.
 - **Map tiles need internet.** Station markers, clustering and the risk layer still render offline. There is no
   soil layer data (the NBSS layer is not loaded), so that toggle only shows a notice.
 
@@ -79,15 +87,12 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
   `eval/*_report.json`).
 
 ## Policy corpus (RAG)
-- **5 of 14 documents failed to download.** These were attempted with plain curl, curl with SSL verification off,
-  and the Wayback Machine:
-  - `gec2015`: GEC-2015 report. TLS handshake failure (curl exit 35); Wayback returned no PDF.
-  - `nagpur_brochure`: Ground Water Information, Nagpur. Same failure.
-  - `saoner_amp_2024`: Saoner block plan. Same failure.
-  - `mh_gw_act_note`: Maharashtra GW Act English note. Certificate error, then non-PDF content; Wayback had no PDF.
-  - `mh_wl_bulletin_aug2025`: Maharashtra water-level bulletin. Same as above.
+- **Automated `backend.rag.fetch` downloaded 3 of 14 documents** (`atal_bhujal_guidelines`, `mh_gw_act_2009`,
+  `drought_manual_2016`) using normal TLS verification; all 9 `cgwb.gov.in` URLs timed out (`ConnectTimeout`) and
+  `mh_gw_act_note` / `mh_wl_bulletin_aug2025` failed TLS certificate verification (`SSLError`).
 
-  To fix: download each in a browser, save it as `data/policy_docs/<doc_id>.pdf`, then run `run.ps1 rag-index`.
+  To fix: download each missing PDF in a browser, drop it into `data/policy_docs/manual/<doc_id>.pdf`, and run
+  `python -m scripts.add_policy_pdf` (handles SHA-256 deduplication, manifest/SOURCES update, and RAG index rebuild).
 - **Not automated:** Jal Shakti Abhiyan materials, other GSDA reports and CGWB extraction/NOC guidelines.
 - **Small local LLM.** Generation uses Ollama `qwen2.5:3b` (override with `NEERSETU_LLM`). With free-form
   prompts it ignored the citation format, so output is constrained to a JSON schema with source labels
@@ -103,3 +108,9 @@ Status as of 2026-12-18. Each item names what is affected and how to close it.
   so the specific-yield and rainfall-infiltration values are still placeholders with a TODO. The *Detailed
   Guidelines for GEC-2015* (`gec2015_guidelines`) is indexed and should contain the norm tables: verify against
   it or the report before citing any recharge or stage figure.
+
+## Rainwater Harvesting & Recharge Planner
+- **Unloaded GIS context layers.** No NBSS soil permeability raster, local DEM/slope raster, or groundwater-quality dataset ships in `data/`. Soil layers show `"Unavailable"`, omitted hydrology fields lower recommendation confidence and appear in `inputs_missing`, and structure dimensions return `null` until required engineering inputs are entered.
+- **Screening cost ranges.** INR 2024 unit-rate bands in `backend/rainwater/rules_config.json` are screening-level benchmarks requiring local SOR estimation and qualified engineering verification; `actual` costs must be recorded per intervention.
+- **Attribution limits.** Pre/post groundwater performance compares QC-validated readings over equal-length windows (`>= 14` days each), uses `"associated with"` (never `"caused by"`), and defaults to `"Attribution not established"` because nearby pumping and un-intervened control stations are unmeasured.
+- **Migration verification environment.** Alembic `0006_rainwater_tables` (`upgrade` and `downgrade`) is verified against an isolated temporary SQLite database; running `alembic upgrade head` against PostgreSQL requires setting `DATABASE_URL`.

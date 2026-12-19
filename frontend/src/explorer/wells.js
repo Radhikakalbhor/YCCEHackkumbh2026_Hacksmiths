@@ -2,6 +2,11 @@
 // Coordinates are taken from the API as-is; a well without a valid lat/lon is EXCLUDED, never defaulted.
 
 export const RISK_RANK = { 'Insufficient data': 0, Low: 1, Moderate: 2, High: 3, Critical: 4 }
+export const DATA_SOURCES = ['ALL', 'ACTUAL', 'SIMULATED']
+
+export function sourceOf(well) {
+  return well?.source === 'SIMULATED' ? 'SIMULATED' : 'ACTUAL'
+}
 
 const num = (v) => (v === null || v === undefined || v === '' || typeof v === 'boolean' ? NaN : Number(v))
 
@@ -14,14 +19,16 @@ export function normRisk(risk) {
   return risk && Object.prototype.hasOwnProperty.call(RISK_RANK, risk) ? risk : 'Insufficient data'
 }
 
-// Split /map stations into plottable wells and wells without coordinates; optional risk filter (Set of classes).
-export function splitWells(stations, riskFilter) {
+// Split stations into plottable wells and wells without coordinates; optional riskFilter (Set) and sourceFilter ('ALL'|'ACTUAL'|'SIMULATED').
+export function splitWells(stations, riskFilter, sourceFilter = 'ALL') {
   const plotted = [], missing = []
   for (const s of stations || []) {
-    if (!validCoord(s.lat, s.lon)) { missing.push(s); continue }
+    const src = sourceOf(s)
+    if (sourceFilter && sourceFilter !== 'ALL' && src !== sourceFilter) continue
+    if (!validCoord(s.lat, s.lon)) { missing.push({ ...s, source: src }); continue }
     const risk = normRisk(s.risk)
     if (riskFilter && !riskFilter.has(risk)) continue
-    plotted.push({ ...s, risk, lat: Number(s.lat), lon: Number(s.lon) })
+    plotted.push({ ...s, source: src, risk, lat: Number(s.lat), lon: Number(s.lon) })
   }
   return { plotted, missing }
 }
@@ -31,6 +38,7 @@ export function toGeoJSON(wells) {
     type: 'FeatureCollection',
     features: wells.map((w) => {
       const risk = normRisk(w.risk)
+      const src = sourceOf(w)
       return {
         type: 'Feature',
         geometry: { type: 'Point', coordinates: [w.lon, w.lat] },
@@ -40,6 +48,8 @@ export function toGeoJSON(wells) {
           rank: RISK_RANK[risk] ?? 0,
           qc: w.qc_flags > 0 ? 1 : 0,
           alerts: w.open_alerts ?? 0,
+          source: src,
+          sim: src === 'SIMULATED' ? 1 : 0,
         },
       }
     }),

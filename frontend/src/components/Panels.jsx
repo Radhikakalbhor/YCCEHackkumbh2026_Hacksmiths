@@ -20,7 +20,7 @@ export function AlertsTable({ lang, refreshKey, onSelect, limit = 200 }) {
             <tr key={a.id} className="clickable" tabIndex={0} onClick={() => onSelect && onSelect(a.station_id)} onKeyDown={(e) => e.key === 'Enter' && onSelect && onSelect(a.station_id)}>
               <td className="num">{a.id}</td><td className="mono">{a.station_id}</td><td><span className="chip">{a.alert_type}</span></td>
               <td><span className={`badge ${a.severity}`}>{a.severity}</span></td>
-              <td>{a.status}</td><td>{a.text}<WeatherAlertEvidence alert={a} /></td>
+              <td>{a.status}</td><td>{a.text}{a.offline_mode && <span className="chip" style={{ marginLeft: 6 }}>offline mode</span>}<WeatherAlertEvidence alert={a} /></td>
             </tr>))}</tbody></table></div>}
     </>
   )
