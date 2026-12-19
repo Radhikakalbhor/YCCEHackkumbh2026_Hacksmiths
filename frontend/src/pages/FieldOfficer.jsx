@@ -34,16 +34,31 @@ export default function FieldOfficer() {
 }
 
 function TicketCard({ t, onDone, onQueue }) {
-  const [pos, setPos] = useState(null), [notes, setNotes] = useState(''), [err, setErr] = useState('')
+  const [pos, setPos] = useState(null), [notes, setNotes] = useState(''), [photo, setPhoto] = useState(null), [err, setErr] = useState('')
   const locate = () => {
     if (!navigator.geolocation) return setErr('GPS not available on this device')
     navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }),
       (e) => setErr(e.message), { enableHighAccuracy: true, timeout: 15000 })
   }
   const submit = async () => {
-    const body = { lat: pos.lat, lon: pos.lon, ts: new Date().toISOString(), notes }
-    try { await api(`/tickets/${t.id}/report`, { method: 'POST', body }); onDone(`ticket ${t.id} reported`) }
-    catch (e) { if (!navigator.onLine) { onQueue({ tid: t.id, body }); onDone('offline: report queued') } else setErr(String(e)) }
+    setErr('')
+    let photo_path = null
+    try {
+      if (photo) {
+        const form = new FormData()
+        form.append('file', photo)
+        const up = await api(`/tickets/${t.id}/photo`, { method: 'POST', form })
+        photo_path = up.photo_path
+      }
+      const body = { lat: pos.lat, lon: pos.lon, ts: new Date().toISOString(), notes, photo_path }
+      await api(`/tickets/${t.id}/report`, { method: 'POST', body })
+      onDone(`ticket ${t.id} reported`)
+    } catch (e) {
+      if (!navigator.onLine) {
+        onQueue({ tid: t.id, body: { lat: pos.lat, lon: pos.lon, ts: new Date().toISOString(), notes } })
+        onDone('offline: report queued')
+      } else setErr(String(e))
+    }
   }
   return (
     <div style={{ borderTop: '1px solid #eee', padding: '8px 0' }}>
@@ -51,6 +66,7 @@ function TicketCard({ t, onDone, onQueue }) {
       <div className="muted">Intervention: {t.notes?.implementation?.intervention}</div>
       <Recommendations ticket={t} />
       <button onClick={locate}>📍 Get GPS</button> {pos && <span className="muted">{pos.lat.toFixed(5)}, {pos.lon.toFixed(5)} (±{Math.round(pos.acc)} m)</span>}
+      <p><label className="field">Site photo (optional)<input type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></label></p>
       <p><textarea rows={3} style={{ width: '100%' }} placeholder="What was done on site" value={notes} onChange={(e) => setNotes(e.target.value)} /></p>
       <button className="primary" disabled={!pos || !notes} onClick={submit}>Submit geo-tagged report</button> {err && <span className="err">{err}</span>}
     </div>

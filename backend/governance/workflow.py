@@ -120,17 +120,36 @@ def evaluate_outcome(conn, tid: int) -> dict:
     t = _ticket(conn, tid)
     if "report" not in t["notes"]:
         raise WorkflowError("no officer report yet")
+    rep = pd.Timestamp(t["notes"]["report"]["ts"])
+    rep = rep.tz_localize("UTC") if rep.tzinfo is None else rep.tz_convert("UTC")
+    alert_ts = pd.Timestamp(t["alert_ts"])
+    alert_ts = alert_ts.tz_localize("UTC") if alert_ts.tzinfo is None else alert_ts.tz_convert("UTC")
+
     clean = pd.read_sql_query("SELECT ts, value_raw_m, label, provisional FROM readings_clean WHERE station_id=?",
                               conn, params=(t["station_id"],))
-    kind = conn.execute("SELECT level_kind FROM stations WHERE station_id=?", (t["station_id"],)).fetchone()
-    daily = validated_daily(clean, kind[0] if kind else "depth")
-    rep = pd.Timestamp(t["notes"]["report"]["ts"])
-    alert_ts = pd.Timestamp(t["alert_ts"])
-    pre = daily["depth"][(daily.index < alert_ts) & (daily.index >= alert_ts - pd.Timedelta(days=60))]
-    post = daily["depth"][daily.index > rep]
-    span = (post.index.max() - post.index.min()).days if len(post) > 1 else 0
-    if span < MIN_POST_DAYS or len(pre) < 7:
-        return {"ready": False, "post_days": span, "needed_days": MIN_POST_DAYS}
+    if not clean.empty:
+        kind = conn.execute("SELECT level_kind FROM stations WHERE station_id=?", (t["station_id"],)).fetchone()
+        daily = validated_daily(clean, kind[0] if kind else "depth")
+        pre = daily["depth"][(daily.index < alert_ts) & (daily.index >= alert_ts - pd.Timedelta(days=60))]
+        post = daily["depth"][daily.index > rep]
+        span = (post.index.max() - post.index.min()).days if len(post) > 1 else 0
+        if span < MIN_POST_DAYS or len(pre) < 7:
+            return {"ready": False, "post_days": span, "needed_days": MIN_POST_DAYS}
+    else:
+        seas = pd.read_sql_query(
+            "SELECT period_start, value_clean_m FROM readings_seasonal_clean "
+            "WHERE station_id=%s AND usable=TRUE AND value_clean_m IS NOT NULL ORDER BY period_start",
+            conn, params=(t["station_id"],),
+        )
+        if seas.empty:
+            return {"ready": False, "post_days": 0, "needed_days": MIN_POST_DAYS}
+        seas["ts"] = pd.to_datetime(seas["period_start"], utc=True)
+        s = seas.set_index("ts")["value_clean_m"].sort_index()
+        pre = s[s.index < alert_ts]
+        post = s[s.index > rep]
+        span = (post.index.max() - post.index.min()).days if len(post) > 1 else 0
+        if len(pre) < 2 or len(post) < 2:
+            return {"ready": False, "post_days": span, "needed_seasons": 2}
 
     def slope(s):
         x = (s.index - s.index[0]).days.to_numpy(dtype=float)

@@ -657,3 +657,4 @@ def duck_query(sql: str, conn: PgConnection, tables: Iterable[str]) -> pd.DataFr
         return d.execute(sql).df()
     finally:
         d.close()
+

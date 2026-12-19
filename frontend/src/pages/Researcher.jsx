@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { api, fmt } from '../api.js'
-import PipelineTimeline from '../components/PipelineTimeline.jsx'
+import GroundwaterAssistant from '../components/GroundwaterAssistant.jsx'
 import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
 import StationDetail from '../components/StationDetail.jsx'
-import { UploadPanel } from '../components/Panels.jsx'
 import { WeatherAnalytics, WeatherSkill, WeatherSummaryCard } from '../components/WeatherLazy.jsx'
 
 // QC events, model metrics, raw vs clean data, CSV export.
@@ -18,10 +17,7 @@ export default function Researcher({ lang }) {
     <>
       <SummaryStrip refreshKey={k} />
       <WeatherSummaryCard />
-      <div className="grid2">
-        <div className="card"><h2>Run a file through the pipeline</h2><UploadPanel lang={lang} onResult={() => setK(k + 1)} /></div>
-        <div className="card"><h2>Live pipeline</h2><PipelineTimeline onDone={() => setK((x) => x + 1)} /></div>
-      </div>
+      <GroundwaterAssistant lang={lang} selectedStation={sel} />
       <div className="grid-even">
         <StationBrowser onSelect={setSel} selected={sel} refreshKey={k} />
         <StationDetail stationId={sel} refreshKey={k} pdf={false} />

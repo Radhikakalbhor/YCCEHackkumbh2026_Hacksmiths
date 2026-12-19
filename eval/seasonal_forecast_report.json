@@ -76,12 +76,12 @@
      "q90_abs_err_test_m": 0.8707437419891348
     },
     "random_forest": {
-     "rmse": 0.46813279210777536,
+     "rmse": 0.46813279210777564,
      "mae": 0.37596116076679353,
-     "skill_vs_persistence": 0.8572678975975335,
+     "skill_vs_persistence": 0.8572678975975334,
      "conformal_q90_m": 0.8391210323641487,
      "coverage90_test": 0.85,
-     "q90_abs_err_test_m": 0.846703496173215
+     "q90_abs_err_test_m": 0.8467034961732154
     }
    },
    "weather_features": false,
@@ -152,9 +152,9 @@
      "q90_abs_err_test_m": 0.6722433223724363
     },
     "random_forest": {
-     "rmse": 0.4736857544989613,
-     "mae": 0.40306989751296207,
-     "skill_vs_persistence": 0.318042331348211,
+     "rmse": 0.4736857544989614,
+     "mae": 0.40306989751296224,
+     "skill_vs_persistence": 0.3180423313482109,
      "conformal_q90_m": 0.4534878039770701,
      "coverage90_test": 0.7,
      "q90_abs_err_test_m": 0.7106473624442012

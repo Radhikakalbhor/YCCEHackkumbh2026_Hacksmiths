@@ -1,13 +1,21 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import StationBrowser, { SummaryStrip } from '../components/StationBrowser.jsx'
 import StationDetail from '../components/StationDetail.jsx'
 import { AlertsTable } from '../components/Panels.jsx'
+import CrisisResponsePanel from '../components/CrisisResponsePanel.jsx'
+import QcValidationPanel from '../components/QcValidationPanel.jsx'
+import RechargeExtractionPanel from '../components/RechargeExtractionPanel.jsx'
 import { WeatherAnalytics, WeatherSummaryCard } from '../components/WeatherLazy.jsx'
 
 // Risk overview, alert counts, intervention outcomes, PDF briefs.
-export default function Policymaker({ lang }) {
+export default function Policymaker({ me, lang }) {
   const [counts, setCounts] = useState([]), [outcomes, setOutcomes] = useState([]), [sel, setSel] = useState(null)
+  const detailRef = useRef(null)
+  const openStation = (id) => {
+    setSel(id)
+    if (id) requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
   useEffect(() => {
     api('/alerts/counts').then(setCounts).catch(() => {})
     api('/tickets').then(setOutcomes).catch(() => {})
@@ -17,6 +25,9 @@ export default function Policymaker({ lang }) {
   return (
     <>
       <SummaryStrip />
+      <CrisisResponsePanel me={me} lang={lang} onSelectStation={openStation} />
+      <QcValidationPanel onSelectStation={openStation} selectedStation={sel} />
+      <RechargeExtractionPanel onSelectStation={openStation} />
       <WeatherSummaryCard />
       <div className="grid-even">
         <StationBrowser title="Risk overview" onSelect={setSel} selected={sel} />
@@ -27,7 +38,9 @@ export default function Policymaker({ lang }) {
                 <tbody>{Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, n]) => { const [t, s] = k.split('|'); return <tr key={k}><td><span className="chip">{t}</span></td><td><span className={`badge ${s}`}>{s}</span></td><td className="num">{n.toLocaleString()}</td></tr> })}</tbody></table>}
             <p className="muted">District/block breakdown needs station metadata; stations without it are counted under "unassigned".</p>
           </div>
-          <StationDetail stationId={sel} csv={false} />
+          <div ref={detailRef} style={{ scrollMarginTop: 16 }}>
+            <StationDetail stationId={sel} csv={false} />
+          </div>
         </div>
       </div>
       <div className="card"><h2>Intervention outcomes (data-driven)</h2>

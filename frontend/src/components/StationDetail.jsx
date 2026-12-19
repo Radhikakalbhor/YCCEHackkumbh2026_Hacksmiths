@@ -8,10 +8,14 @@ import { WeatherEvidence } from './WeatherLazy.jsx'
 // Station detail: trend (raw vs clean + QC flags + forecast band), risk class with reasons, slopes,
 // recharge per year, forecasts with intervals. All from /stations/{id}/series and /stations/{id}/analytics.
 export default function StationDetail({ stationId, refreshKey, csv = true, pdf = true }) {
-  const [a, setA] = useState(null), [err, setErr] = useState('')
+  const [a, setA] = useState(null), [cmp, setCmp] = useState(null), [err, setErr] = useState('')
   useEffect(() => {
-    setA(null); setErr('')
-    if (stationId) api(`/stations/${encodeURIComponent(stationId)}/analytics`).then(setA).catch((e) => setErr(String(e)))
+    setA(null); setCmp(null); setErr('')
+    if (stationId) {
+      const id = encodeURIComponent(stationId)
+      api(`/stations/${id}/analytics`).then(setA).catch((e) => setErr(String(e)))
+      api(`/forecasts/${id}/compare`).then(setCmp).catch(() => {})
+    }
   }, [stationId, refreshKey])
   if (!stationId) return <div className="card"><h2>Station detail</h2><div className="empty">Select a station from the table or map.</div></div>
   const an = a?.analytics
@@ -29,7 +33,7 @@ export default function StationDetail({ stationId, refreshKey, csv = true, pdf =
       <TrendChart stationId={stationId} refreshKey={refreshKey} />
       {a && !an && <div className="empty">{a.why_empty}</div>}
       {an && an.resolution === 'seasonal' && <SeasonalAnalytics an={an} />}
-      {an && an.resolution !== 'seasonal' && <DwlrAnalytics an={an} />}
+      {an && an.resolution !== 'seasonal' && <DwlrAnalytics an={an} cmp={cmp} />}
       {a && <WeatherEvidence stationId={stationId} />}
     </div>
   )
@@ -90,24 +94,108 @@ function SeasonalAnalytics({ an }) {
   )
 }
 
-function DwlrAnalytics({ an }) {
+function DwlrAnalytics({ an, cmp }) {
   const fc = an.forecast?.horizons || {}
+  const gwlModels = cmp?.gwl?.models || {}
+  const benchModels = cmp?.benchmark?.models || {}
+  const stage = cmp?.stage
+  const qcCounts = cmp?.anomalies?.qc_label_counts || {}
+  const alerts = cmp?.anomalies?.recent_alerts || []
   return (
-    <div className="grid-even" style={{ marginTop: 12 }}>
-      <div><Risk risk={{ reasons: an.risk_reasons }} /></div>
-      <div>
-        <dl className="kv">
-          <dt>30-day slope</dt><dd>{an.slope_30d_m_per_day == null ? '—' : `${fmt(an.slope_30d_m_per_day * 100, 2)} cm/day`}</dd>
-          <dt>long-term trend</dt><dd>{fmt(an.trend_m_per_year, 3)} m/yr</dd>
-          <dt>depth percentile</dt><dd>{fmt(an.depth_percentile, 0)}</dd>
-          <dt>stage (proxy)</dt><dd>{fmt(an.stage_pct_proxy, 0)}% {an.stage_category_proxy || ''}</dd>
-          <dt>rain lag</dt><dd>{an.rain_lag_days ?? '—'} d</dd>
-        </dl>
-        <table style={{ marginTop: 8 }}><thead><tr><th>horizon</th><th>target</th><th className="num">m bgl</th><th className="num">90% interval</th><th>model</th></tr></thead>
-          <tbody>{Object.entries(fc).map(([h, f]) => <tr key={h}><td>{h}</td><td>{String(f.target_date).slice(0, 10)}</td>
-            <td className="num">{fmt(f.yhat_depth_m)}</td><td className="num">{fmt(f.lo)} – {fmt(f.hi)}</td><td>{f.model}</td></tr>)}</tbody></table>
-        {Object.keys(fc).length === 0 && <div className="empty">No forecast: needs ≥30 QC-valid days and loaded forecast models.</div>}
+    <div style={{ marginTop: 12, display: 'grid', gap: 12 }}>
+      <div className="grid-even">
+        <div>
+          <Risk risk={{ reasons: an.risk_reasons }} />
+          <h3 style={{ fontSize: 13, margin: '12px 0 4px' }}>Real-time anomaly detection (L1/L2/Isolation Forest/Discriminator)</h3>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {Object.entries(qcCounts).map(([k, v]) => <span key={k} className="chip">{k}: {v.toLocaleString()}</span>)}
+          </div>
+          {alerts.length > 0 && (
+            <ul className="reasons" style={{ marginTop: 6 }}>
+              {alerts.slice(0, 4).map((al) => (
+                <li key={al.id}><b>{al.severity}</b> · {al.alert_type} ({al.status}) · {String(al.ts).slice(0, 10)}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div>
+          <dl className="kv">
+            <dt>30-day slope</dt><dd>{an.slope_30d_m_per_day == null ? 'Data unavailable' : `${fmt(an.slope_30d_m_per_day * 100, 2)} cm/day`}</dd>
+            <dt>long-term trend</dt><dd>{fmt(an.trend_m_per_year, 3)} m/yr</dd>
+            <dt>depth percentile</dt><dd>{fmt(an.depth_percentile, 0)}</dd>
+            <dt>stage (proxy)</dt><dd>{an.stage_pct_proxy == null ? 'Data unavailable' : `${fmt(an.stage_pct_proxy, 0)}% ${an.stage_category_proxy || ''}`}</dd>
+            <dt>rain lag</dt><dd>{an.rain_lag_days ?? 'Data unavailable'}{an.rain_lag_days != null ? ' d' : ''}</dd>
+          </dl>
+          {Object.keys(fc).length > 0 && (
+            <table style={{ marginTop: 8 }}><thead><tr><th>horizon</th><th>target</th><th className="num">m bgl</th><th className="num">90% interval</th><th>model</th></tr></thead>
+              <tbody>{Object.entries(fc).map(([h, f]) => <tr key={h}><td>{h}</td><td>{String(f.target_date).slice(0, 10)}</td>
+                <td className="num">{fmt(f.yhat_depth_m)}</td><td className="num">{fmt(f.lo)} – {fmt(f.hi)}</td><td>{f.model}</td></tr>)}</tbody></table>
+          )}
+        </div>
       </div>
+
+      {cmp?.available && (
+        <>
+          <div>
+            <h3 style={{ fontSize: 13, margin: '4px 0' }}>Multi-horizon GWL forecasts (6 trained models, conformal 90% interval)</h3>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>model</th><th className="num">7d (m)</th><th className="num">1m (m)</th><th className="num">6m (m)</th><th className="num">latency</th></tr>
+                </thead>
+                <tbody>
+                  {Object.entries(gwlModels).map(([mn, mv]) => (
+                    <tr key={mn}>
+                      <td><b>{mn}</b></td>
+                      {['7d', '1m', '6m'].map((h) => {
+                        const x = mv.horizons?.[h]
+                        return <td key={h} className="num">{x ? `${fmt(x.yhat_depth_m)} [${fmt(x.lo)}–${fmt(x.hi)}]` : '—'}</td>
+                      })}
+                      <td className="num">{mv.latency_ms} ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted" style={{ marginTop: 4 }}>{cmp.model_training_note}</p>
+          </div>
+
+          <div className="grid-even">
+            <div>
+              <h3 style={{ fontSize: 13, margin: '4px 0' }}>Real-data model benchmark (this station&apos;s validated history)</h3>
+              {cmp.benchmark?.available ? (
+                <table>
+                  <thead><tr><th>model</th><th className="num">7d RMSE</th><th className="num">1m RMSE</th><th className="num">6m RMSE</th></tr></thead>
+                  <tbody>
+                    {Object.entries(benchModels).map(([mn, bm]) => (
+                      <tr key={mn}>
+                        <td>{mn}</td>
+                        {['7d', '1m', '6m'].map((h) => <td key={h} className="num">{bm[h]?.rmse != null ? `${fmt(bm[h].rmse, 2)} (n=${bm[h].n_eval})` : '—'}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : <div className="empty">{cmp.benchmark?.reason || 'Benchmark unavailable.'}</div>}
+            </div>
+            <div>
+              <h3 style={{ fontSize: 13, margin: '4px 0' }}>Extraction-stage (proxy) forecasts</h3>
+              {stage?.available ? (
+                <table>
+                  <thead><tr><th>model</th><th className="num">7d %</th><th className="num">1m %</th><th className="num">6m %</th></tr></thead>
+                  <tbody>
+                    {Object.entries(stage.models || {}).map(([mn, sv]) => (
+                      <tr key={mn}>
+                        <td>{mn}</td>
+                        {sv.trained ? ['7d', '1m', '6m'].map((h) => <td key={h} className="num">{fmt(sv.horizons?.[h]?.yhat_stage_pct, 1)}%</td>) : <td colSpan={3} className="muted">Untrained for stage proxy</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : <div className="empty">{stage?.reason || 'Stage-proxy forecast unavailable.'}</div>}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

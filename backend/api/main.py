@@ -402,6 +402,71 @@ async def station_qc(station_id: str, limit: int = 500, c: dict = Depends(need("
         "SELECT * FROM qc_events WHERE station_id=? ORDER BY id DESC LIMIT ?", cn, params=(station_id, limit))))
 
 
+@app.get("/qc/summary")
+async def qc_summary(c: dict = Depends(need("view_map"))):
+    """Global SQL-aggregated QC summary keeping 6-hourly DWLR and seasonal evaluations distinct."""
+    def q(cn):
+        dwlr_rows = cn.execute("SELECT label, COUNT(*) FROM readings_clean GROUP BY label").fetchall()
+        dwlr_labels = {r[0]: int(r[1]) for r in dwlr_rows}
+        dwlr_total = sum(dwlr_labels.values())
+        dwlr_usable = dwlr_labels.get("NORMAL", 0) + dwlr_labels.get("TRUE_DEPLETION", 0)
+        dwlr_flagged = dwlr_total - dwlr_labels.get("NORMAL", 0)
+
+        seas_rows = cn.execute("SELECT label, usable, COUNT(*) FROM readings_seasonal_clean GROUP BY label, usable").fetchall()
+        seas_labels: dict[str, int] = {}
+        seas_usable = 0
+        for lbl, usable, cnt in seas_rows:
+            n = int(cnt)
+            seas_labels[lbl] = seas_labels.get(lbl, 0) + n
+            if usable:
+                seas_usable += n
+        seas_total = sum(seas_labels.values())
+        seas_flagged = seas_total - seas_usable
+
+        affected_dwlr = int(cn.execute(
+            "SELECT COUNT(DISTINCT station_id) FROM readings_clean WHERE label NOT IN ('NORMAL')"
+        ).fetchone()[0])
+        affected_seas = int(cn.execute(
+            "SELECT COUNT(DISTINCT station_id) FROM readings_seasonal_clean WHERE usable=FALSE"
+        ).fetchone()[0])
+        affected_total = int(cn.execute(
+            "SELECT COUNT(DISTINCT station_id) FROM qc_events WHERE label NOT IN ('NORMAL')"
+        ).fetchone()[0])
+
+        latest = pd.read_sql_query(
+            "SELECT id, station_id, ts, layer, label, provisional, confidence, why "
+            "FROM qc_events ORDER BY id DESC LIMIT 25",
+            cn,
+        )
+        return {
+            "total_evaluated": dwlr_total + seas_total,
+            "total_usable": dwlr_usable + seas_usable,
+            "total_flagged": dwlr_flagged + seas_flagged,
+            "affected_stations": affected_total,
+            "sensor_spike_count": dwlr_labels.get("SENSOR_SPIKE", 0),
+            "sensor_drift_count": dwlr_labels.get("SENSOR_DRIFT", 0),
+            "flatline_count": dwlr_labels.get("SENSOR_FLATLINE", 0),
+            "missing_gap_count": dwlr_labels.get("GAP", 0) + seas_labels.get("STATUS_MISSING", 0),
+            "true_depletion_count": dwlr_labels.get("TRUE_DEPLETION", 0),
+            "dwlr": {
+                "evaluated": dwlr_total,
+                "usable": dwlr_usable,
+                "flagged": dwlr_flagged,
+                "affected_stations": affected_dwlr,
+                "labels": dwlr_labels,
+            },
+            "seasonal": {
+                "evaluated": seas_total,
+                "usable": seas_usable,
+                "flagged": seas_flagged,
+                "affected_stations": affected_seas,
+                "labels": seas_labels,
+            },
+            "latest_events": _records(latest),
+        }
+    return await _db(q)
+
+
 @app.get("/alerts")
 async def alerts(status: str | None = None, lang: str = "en", c: dict = Depends(need("view_alerts"))):
     from backend.i18n.translate import Translator
@@ -435,6 +500,87 @@ async def forecasts(station_id: str, c: dict = Depends(need("view_forecasts"))):
         "SELECT * FROM forecasts WHERE station_id=? ORDER BY id DESC LIMIT 30", cn, params=(station_id,))))
 
 
+@app.get("/forecasts/{station_id}/compare")
+async def forecasts_compare(station_id: str, c: dict = Depends(need("view_map"))):
+    """Multi-horizon GWL (6 trained models) + stage-proxy (3 trained models) + real-history benchmark + anomaly summary."""
+    from backend.alerts.engine import validated_daily
+    from backend.api.orchestrator import json_safe
+
+    fc = STATE["services"].forecaster if STATE.get("services") else None
+
+    def load_data(cn):
+        st = cn.execute("SELECT station_id, resolution, level_kind FROM stations WHERE station_id=%s", (station_id,)).fetchone()
+        if st is None:
+            raise HTTPException(404, f"unknown station {station_id}")
+        clean = pd.read_sql_query(
+            "SELECT ts, value_raw_m, value_clean_m, label, provisional FROM readings_clean WHERE station_id=%s ORDER BY ts",
+            cn, params=(station_id,),
+        )
+        rain = pd.read_sql_query(
+            "SELECT ts, rainfall_mm FROM readings_raw WHERE station_id=%s AND rainfall_mm IS NOT NULL",
+            cn, params=(station_id,),
+        )
+        qc_counts = pd.read_sql_query(
+            "SELECT label, COUNT(*) AS n FROM readings_clean WHERE station_id=%s GROUP BY label",
+            cn, params=(station_id,),
+        )
+        alerts_df = pd.read_sql_query(
+            "SELECT id, ts, alert_type, severity, status FROM alerts WHERE station_id=%s ORDER BY id DESC LIMIT 10",
+            cn, params=(station_id,),
+        )
+        an_row = cn.execute("SELECT payload FROM station_analytics WHERE station_id=%s", (station_id,)).fetchone()
+        return dict(st), clean, rain, qc_counts, alerts_df, (json.loads(an_row[0]) if an_row else {})
+
+    st, clean, rain, qc_counts, alerts_df, an_payload = await _db(load_data)
+    anomalies = {
+        "qc_label_counts": {r["label"]: int(r["n"]) for _, r in qc_counts.iterrows()},
+        "recent_alerts": _records(alerts_df),
+    }
+    if st["resolution"] == "seasonal":
+        return json_safe({
+            "available": False,
+            "resolution": "seasonal",
+            "reason": "Seasonal stations use annual/seasonal forecasts; 7d/1m/6m daily models apply to 6-hourly/daily DWLR stations.",
+            "anomalies": anomalies,
+        })
+    if fc is None:
+        return json_safe({"available": False, "reason": "Forecast models not loaded on server.", "anomalies": anomalies})
+
+    daily = validated_daily(clean, st.get("level_kind") or "depth")
+    if len(daily) < 30:
+        return json_safe({
+            "available": False,
+            "resolution": "timestamp",
+            "reason": f"Needs >= 30 QC-validated days for 7d/1m/6m forecasting (have {len(daily)}).",
+            "anomalies": anomalies,
+        })
+
+    def compute():
+        full = pd.date_range(daily.index.min(), daily.index.max(), freq="D")
+        if len(rain):
+            r_ts = rain.assign(ts=pd.to_datetime(rain["ts"], utc=True, format="ISO8601"))
+            rain_d = r_ts.set_index("ts")["rainfall_mm"].resample("1D").sum(min_count=1).reindex(full).to_numpy()
+        else:
+            rain_d = float("nan")
+        panel = pd.DataFrame({"station_id": station_id, "date": full, "depth": daily["depth"].reindex(full).to_numpy(), "rainfall_mm": rain_d})
+        gwl = fc.predict_all(panel, station_id)
+        stage_now = an_payload.get("stage_pct_proxy")
+        stage = fc.predict_stage(panel, station_id, stage_now)
+        benchmark = fc.benchmark_station(panel, station_id)
+        return {
+            "available": True,
+            "resolution": "timestamp",
+            "best_models": STATE["services"].best_models,
+            "gwl": gwl,
+            "stage": stage,
+            "benchmark": benchmark,
+            "anomalies": anomalies,
+            "model_training_note": "GWL models (6) and stage-proxy models (3) were pre-trained on synthetic DWLR series; benchmark metrics above are evaluated on this station's real QC-validated history.",
+        }
+
+    return json_safe(await asyncio.to_thread(compute))
+
+
 @app.get("/metrics")
 async def metrics(c: dict = Depends(need("view_metrics"))):
     from backend import config
@@ -451,6 +597,108 @@ async def norms():
     from backend.analytics.recharge import load_norms
     n = load_norms()
     return {"verified": bool(n.get("_verified")), "notice": n.get("_comment"), "norms": n}
+
+
+@app.get("/analytics/summary")
+async def analytics_summary(c: dict = Depends(need("view_map"))):
+    """Aggregated recharge/recovery & trend indicators from persisted station_analytics (no fabricated values)."""
+    from statistics import median
+    from backend.analytics.recharge import load_norms
+
+    def q(cn):
+        risk_rows = cn.execute(
+            "SELECT resolution, COALESCE(risk, 'Insufficient data'), COUNT(*) "
+            "FROM station_analytics GROUP BY 1, 2"
+        ).fetchall()
+        by_res_risk: dict[str, dict[str, int]] = {}
+        total_risk: dict[str, int] = {}
+        for res, rk, cnt in risk_rows:
+            n = int(cnt)
+            by_res_risk.setdefault(res, {})[rk] = n
+            total_risk[rk] = total_risk.get(rk, 0) + n
+
+        has_rain = bool(cn.execute("SELECT EXISTS(SELECT 1 FROM readings_raw WHERE rainfall_mm IS NOT NULL)").fetchone()[0])
+        rows = cn.execute("SELECT station_id, resolution, risk, payload FROM station_analytics").fetchall()
+
+        dwlr_slopes: list[float] = []
+        seas_pre_slopes: list[float] = []
+        seas_post_slopes: list[float] = []
+        rises: list[float] = []
+        trend_counts = {"falling": 0, "rising": 0, "steady": 0, "insufficient": 0}
+        recovery_counts = {"recovered": 0, "no_recovery": 0, "no_paired_year": 0}
+        deepening: list[dict] = []
+
+        for sid, res, risk, raw_p in rows:
+            try:
+                p = json.loads(raw_p) if raw_p else {}
+            except Exception:
+                continue
+            if res == "seasonal":
+                ts = p.get("trend_season") or "pre"
+                sl_obj = (p.get("slopes") or {}).get(ts) or {}
+                s_val = sl_obj.get("slope_m_per_yr")
+                if (p.get("slopes") or {}).get("pre", {}).get("slope_m_per_yr") is not None:
+                    seas_pre_slopes.append(float(p["slopes"]["pre"]["slope_m_per_yr"]))
+                if (p.get("slopes") or {}).get("post", {}).get("slope_m_per_yr") is not None:
+                    seas_post_slopes.append(float(p["slopes"]["post"]["slope_m_per_yr"]))
+                rec = p.get("recharge") or []
+                if rec and rec[-1].get("rise_m") is not None:
+                    last_rise = float(rec[-1]["rise_m"])
+                    rises.append(last_rise)
+                    if last_rise > 0:
+                        recovery_counts["recovered"] += 1
+                    else:
+                        recovery_counts["no_recovery"] += 1
+                else:
+                    recovery_counts["no_paired_year"] += 1
+            else:
+                s_val = p.get("trend_m_per_year")
+                if s_val is not None:
+                    dwlr_slopes.append(float(s_val))
+
+            if s_val is None or s_val != s_val:
+                trend_counts["insufficient"] += 1
+            else:
+                sv = float(s_val)
+                if sv > 0.05:
+                    trend_counts["falling"] += 1
+                elif sv < -0.05:
+                    trend_counts["rising"] += 1
+                else:
+                    trend_counts["steady"] += 1
+                deepening.append({"station_id": sid, "resolution": res, "risk": risk or "Insufficient data", "slope_m_per_yr": round(sv, 3)})
+
+        deepening.sort(key=lambda x: -x["slope_m_per_yr"])
+        n = load_norms()
+        return {
+            "stations_analyzed": len(rows),
+            "risk_distribution": total_risk,
+            "risk_by_resolution": by_res_risk,
+            "trends": {
+                **trend_counts,
+                "dwlr_median_slope_m_per_yr": round(median(dwlr_slopes), 3) if dwlr_slopes else None,
+                "seasonal_pre_median_slope_m_per_yr": round(median(seas_pre_slopes), 3) if seas_pre_slopes else None,
+                "seasonal_post_median_slope_m_per_yr": round(median(seas_post_slopes), 3) if seas_post_slopes else None,
+            },
+            "seasonal_recovery": {
+                **recovery_counts,
+                "median_latest_rise_m": round(median(rises), 2) if rises else None,
+                "mean_latest_rise_m": round(sum(rises) / len(rises), 2) if rises else None,
+                "note": "Observed pre-to-post monsoon water-level rise (m), NOT measured recharge volume.",
+            },
+            "top_deepening": deepening[:15],
+            "availability": {
+                "has_rainfall": has_rain,
+                "rainfall_reason": None if has_rain else "Data unavailable — zero rainfall observations exist in the database.",
+                "has_extraction": False,
+                "extraction_reason": "Data unavailable — extraction volumes and annual extractable groundwater resources are missing.",
+                "has_aquifer_classification": False,
+                "aquifer_reason": "Data unavailable — no per-station aquifer lithology/classification exists in the database.",
+                "norms_verified": bool(n.get("_verified")),
+                "norms_reason": None if n.get("_verified") else "Specific-yield (Sy) and infiltration factor (RIF) values in norms.json are unverified placeholders (GEC-2015 PDF unavailable).",
+            },
+        }
+    return await _db(q)
 
 
 # ------------------------------------------------------------------ governance
@@ -508,6 +756,29 @@ async def t_assign(tid: int, body: dict = Body(...), c: dict = Depends(claims)):
     return await _wf(lambda cn: W.assign(cn, tid, c, int(body["officer_id"]), body.get("intervention", "")))()
 
 
+@app.post("/tickets/{tid}/photo")
+async def t_photo(tid: int, file: UploadFile = File(...), c: dict = Depends(claims)):
+    auth.require(c, "submit_report")
+    def check(cn):
+        t = W._ticket(cn, tid)
+        W._expect(t, "FIELD_IMPLEMENTATION")
+        if str(t["assignee_id"]) != str(c["sub"]):
+            raise auth.AuthError("only the assigned officer can upload a photo for this ticket")
+    await _wf(check)()
+    ext = ("." + (file.filename or "photo.jpg").rsplit(".", 1)[-1].lower()) if "." in (file.filename or "") else ".jpg"
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(422, "unsupported image format; use jpg, png, or webp")
+    data = await file.read()
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise HTTPException(422, "photo must be non-empty and <= 5 MB")
+    from backend import config
+    up_dir = config.ROOT / "data" / "processed" / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    name = f"ticket_{tid}_{uuid.uuid4().hex[:8]}{ext}"
+    (up_dir / name).write_bytes(data)
+    return {"photo_path": f"uploads/{name}"}
+
+
 @app.post("/tickets/{tid}/report")
 async def t_report(tid: int, body: dict = Body(...), c: dict = Depends(claims)):
     return await _wf(lambda cn: W.submit_report(cn, tid, c, float(body["lat"]), float(body["lon"]),
@@ -536,6 +807,14 @@ async def audit_log(limit: int = 200, c: dict = Depends(need("manage_users"))):
 async def translate(body: dict = Body(...), c: dict = Depends(claims)):
     from backend.i18n.translate import Translator
     return await _db(lambda cn: Translator(cn).translate(body["text"], body.get("lang", "mr")))
+
+
+@app.post("/assistant/ask")
+async def assistant_ask(body: dict = Body(...), c: dict = Depends(need("view_map"))):
+    from backend.rag.assistant import answer_question
+    q = str(body.get("question") or "").strip()
+    lang = str(body.get("lang") or "en")
+    return await _db(lambda cn: answer_question(cn, q, lang=lang, services=STATE.get("services")))
 
 
 @app.get("/export/{station_id}.csv")
